@@ -2,7 +2,9 @@
 
 A tiny Windows app that makes your mouse cursor big and pink in games, so you stop losing it in the middle of a fight. Outside your games, Windows keeps its normal cursors. Yellow and blue are there too.
 
-![All cursors in pink, yellow and blue](docs/cursors.png)
+![Arrow, sword, circle and "no" sign in pink, yellow and blue, and in the opposite colours](docs/in-game.png)
+
+Left: over the ground, over an enemy, attack-move, and when you cannot attack. Right: the same while you target champions only.
 
 - One small exe. No installer, no settings window, no admin rights, no internet access.
 - Every cursor is 64x64.
@@ -49,7 +51,7 @@ cargo build --release
 
 While you work on it, `.\scripts\dev.ps1` rebuilds and restarts the app after every change.
 
-The artwork is in `assets/` as grey SVG files, and the app adds the colour. After changing it, redraw the picture above with `cargo run --example contact_sheet docs/cursors.png`.
+The artwork is in `assets/` as grey SVG files, and the app adds the colour. After changing it, redraw the picture above with `cargo run --example contact_sheet docs/in-game.png`.
 
 ## Licence
 

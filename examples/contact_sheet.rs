@@ -1,31 +1,44 @@
-//! Draws every cursor in every colour: `cargo run --example contact_sheet docs/cursors.png`
+//! Draws the README picture: `cargo run --example contact_sheet docs/in-game.png`
+//!
+//! One row per colour. Left: the cursors in a game. Right: the same while targeting champions only.
 
-use pinkpoint::art::{ALL, Colour, SIZE};
-use resvg::tiny_skia::{ColorU8, Pixmap};
+use pinkpoint::art::{ATTACK, Colour, Image, POINT, SIZE, TARGET, UNAVAILABLE};
+use resvg::tiny_skia::{Color, Pixmap, PixmapPaint, PremultipliedColorU8, Transform};
 
-const CELL: usize = 76;
+const IMAGES: [&Image; 4] = [&POINT, &ATTACK, &TARGET, &UNAVAILABLE];
+const CELL: usize = SIZE + 24;
+const GAP: usize = 40;
 const SCALE: usize = 2;
-const BACKGROUNDS: [[u8; 3]; 3] = [[245, 245, 245], [28, 30, 38], [74, 105, 52]];
 
 fn main() {
     let path = std::env::args().nth(1).expect("output path");
-    let (width, height) = (CELL * ALL.len(), CELL * 9);
-    let mut sheet = Pixmap::new((width * SCALE) as u32, (height * SCALE) as u32).unwrap();
-    for y in 0..height * SCALE {
-        for x in 0..width * SCALE {
-            let (px, py) = (x / SCALE, y / SCALE);
-            let row = py / CELL;
-            let mut rgb = BACKGROUNDS[row / 3];
-            let (ix, iy) = ((px % CELL).wrapping_sub(6), (py % CELL).wrapping_sub(6));
-            if ix < SIZE && iy < SIZE {
-                let pixel = ALL[px / CELL].pixels(Colour::ALL[row % 3])[iy * SIZE + ix];
-                let [a, r, g, b] = pixel.to_be_bytes().map(u32::from);
-                for (under, over) in rgb.iter_mut().zip([r, g, b]) {
-                    *under = ((over * a + u32::from(*under) * (255 - a)) / 255) as u8;
+    let width = (2 * IMAGES.len() * CELL + GAP) * SCALE;
+    let height = Colour::ALL.len() * CELL * SCALE;
+    let mut sheet = Pixmap::new(width as u32, height as u32).unwrap();
+    sheet.fill(Color::from_rgba8(74, 105, 52, 255));
+    for (row, colour) in Colour::ALL.into_iter().enumerate() {
+        for (half, rgb) in [colour.rgb(), colour.inverted_rgb()]
+            .into_iter()
+            .enumerate()
+        {
+            for (column, image) in IMAGES.into_iter().enumerate() {
+                let mut cursor = Pixmap::new(SIZE as u32, SIZE as u32).unwrap();
+                let pixels = image.premultiplied_pixels(rgb);
+                for (to, from) in cursor.pixels_mut().iter_mut().zip(pixels) {
+                    let [a, r, g, b] = from.to_be_bytes();
+                    *to = PremultipliedColorU8::from_rgba(r, g, b, a).unwrap();
                 }
+                let x = half * (IMAGES.len() * CELL + GAP) + column * CELL + 12;
+                let y = row * CELL + 12;
+                sheet.draw_pixmap(
+                    x as i32,
+                    y as i32,
+                    cursor.as_ref(),
+                    &PixmapPaint::default(),
+                    Transform::from_scale(SCALE as f32, SCALE as f32),
+                    None,
+                );
             }
-            sheet.pixels_mut()[y * width * SCALE + x] =
-                ColorU8::from_rgba(rgb[0], rgb[1], rgb[2], 255).premultiply();
         }
     }
     sheet.save_png(path).unwrap();
