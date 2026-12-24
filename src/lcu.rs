@@ -65,10 +65,15 @@ impl Lcu {
         }
     }
 
+    /// Whether requests go out at all. League may still not answer them.
+    pub fn reachable(&self) -> bool {
+        self.http().is_some() && self.client().is_some()
+    }
+
     pub fn bytes(&self, method: &str, path: &str, body: &str) -> Option<Vec<u8>> {
+        let http = self.http()?;
         let client = self.client()?;
-        self.http()?
-            .send(method, client.port, path, &client.headers, body)
+        http.send(method, client.port, path, &client.headers, body)
     }
 
     /// Returns the answer to a successful request. An empty answer is `Value::Null`.

@@ -48,7 +48,8 @@ pub struct Api {
 }
 
 struct Names {
-    asked: Instant,
+    /// When League did not answer.
+    failed: Instant,
     /// Whether League answered. If not, this is the copy from disk, and League is asked again.
     fresh: bool,
     catalog: Option<Arc<Value>>,
@@ -147,7 +148,7 @@ impl Api {
     fn catalog(&self) -> Option<Arc<Value>> {
         let mut held = self.catalog.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(names) = &*held
-            && (names.fresh || names.asked.elapsed() < Duration::from_secs(5))
+            && (names.fresh || names.failed.elapsed() < Duration::from_secs(5))
         {
             return names.catalog.clone();
         }
@@ -175,8 +176,10 @@ impl Api {
         let catalog = answer
             .or_else(|| serde_json::from_slice(&fs::read(file).ok()?).ok())
             .map(Arc::new);
-        *held = Some(Names {
-            asked: Instant::now(),
+        // Asking is slow only when League should answer and does not. While it is off or closed,
+        // nothing is remembered, so the names are there as soon as it is back.
+        *held = (fresh || self.lcu().reachable()).then(|| Names {
+            failed: Instant::now(),
             fresh,
             catalog: catalog.clone(),
         });

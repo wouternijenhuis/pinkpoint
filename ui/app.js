@@ -42,6 +42,17 @@ function say(text) {
   document.getElementById("status").textContent = text;
 }
 
+let hiding = 0;
+
+/** Shows a short message at the bottom, for things that take a moment or fail. */
+function tell(text, stays) {
+  const box = document.getElementById("message");
+  box.textContent = text;
+  box.hidden = !text;
+  clearTimeout(hiding);
+  if (!stays) hiding = setTimeout(() => { box.hidden = true; }, 4000);
+}
+
 const name = (kind, id) => catalog[kind]?.[id]?.name || "";
 const championName = (id) => name("champion", id) || "Unknown champion";
 const queueName = (id) => QUEUES[id] || name("queue", id) || "Other";
@@ -96,6 +107,12 @@ function rankText(rank) {
   return `${tier}${division}`;
 }
 
+/** League does not tell the losses of other players, and sends 0 instead. */
+function record({ wins, losses }) {
+  if (other && !losses) return wins ? count(wins, "win") : "";
+  return wins + losses ? `${wins}W ${losses}L · ${percent(wins, wins + losses)} wins` : "No ranked games";
+}
+
 function drawHeader() {
   const who = document.getElementById("who");
   const shownPerson = person();
@@ -111,9 +128,7 @@ function drawHeader() {
           h("p", { className: "quiet small" }, `#${shownPerson.tag} · Level ${shownPerson.level}`))),
       ...(shownPerson.ranks || []).map((rank) => h("div", { className: "rank" },
         h("p", null, h("span", { className: "quiet" }, `${rank.name} `), h("b", null, rankText(rank)), rank.tier && ` ${rank.lp} LP`),
-        h("p", { className: "quiet small" }, rank.wins + rank.losses
-          ? `${rank.wins}W ${rank.losses}L · ${percent(rank.wins, rank.wins + rank.losses)} wins`
-          : "No ranked games"))));
+        h("p", { className: "quiet small" }, record(rank)))));
   }
   const notice = document.getElementById("notice");
   if (me?.state === "off" && me.matches.length) {
@@ -483,11 +498,12 @@ function goldChart(match, events, story) {
 let asked = 0;
 
 async function openPlayer(puuid) {
-  say("Loading player");
+  tell("Loading the player…", true);
   const mine = ++asked;
   const answer = await api(`profile/${encodeURIComponent(puuid)}`);
-  if (mine !== asked) return;
-  if (!answer) return say("League does not show this player");
+  if (mine !== asked) return tell("");
+  if (!answer) return tell("League does not show this player");
+  tell("");
   other = answer;
   clearView();
   say(`Profile of ${answer.name}`);
@@ -610,7 +626,8 @@ async function drawSettings(known) {
   const kept = document.activeElement?.id;
   const change = async (what, value) => {
     const answer = await api("settings", { name: what, value });
-    say(answer ? "Saved" : "This did not save");
+    if (answer) say("Saved");
+    else tell("This did not save. Try again");
     await drawSettings(answer);
     if (what === "companion") await refresh();
   };
@@ -706,5 +723,12 @@ addEventListener("keydown", (event) => {
     if (page() === "live") drawLive();
     if (page() === "settings") followSettings();
   }, 1000);
-  setInterval(() => { if (!document.hidden) refresh(); }, 10000);
+  // Looks more often while there is no League, so opening it shows up quickly.
+  let passed = 0;
+  setInterval(() => {
+    passed += 2;
+    if (document.hidden || (me?.state === "on" && Object.keys(catalog).length && passed < 10)) return;
+    passed = 0;
+    refresh();
+  }, 2000);
 })();
