@@ -7,6 +7,7 @@ use pinkpoint::config::{Config, Shape};
 use std::cell::RefCell;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, WPARAM,
 };
@@ -19,11 +20,11 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EVENT_SYSTEM_FOREGROUND,
-    GetForegroundWindow, GetMessageW, MSG, PM_REMOVE, PeekMessageW, PostQuitMessage,
+    GetForegroundWindow, GetMessageW, MSG, PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage,
     RegisterClassW, RegisterWindowMessageW, SPI_SETCURSORS, TranslateMessage,
     WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_COMMAND, WM_DESTROY, WM_DISPLAYCHANGE,
-    WM_ENDSESSION, WM_HOTKEY, WM_LBUTTONUP, WM_QUIT, WM_RBUTTONUP, WM_SETTINGCHANGE, WNDCLASSW,
-    WS_POPUP,
+    WM_ENDSESSION, WM_HOTKEY, WM_LBUTTONUP, WM_NULL, WM_QUIT, WM_RBUTTONUP, WM_SETTINGCHANGE,
+    WNDCLASSW, WS_POPUP,
 };
 use windows_sys::w;
 
@@ -34,6 +35,8 @@ struct App {
     last_app: Option<String>,
     /// Whether that program is in front right now.
     in_front: bool,
+    /// The window that `last_app` and `in_front` were worked out from.
+    front_window: HWND,
 }
 
 impl App {
@@ -78,10 +81,12 @@ pub fn run() {
         overlay,
         last_app: None,
         in_front: false,
+        front_window: null_mut(),
     }));
 
     let window = create_window();
     tray::add(window);
+    shell::refresh_start_entry();
     apply_system_cursors();
     foreground_changed();
     // SAFETY: the callback is a plain function and runs on this thread's message loop.
@@ -153,13 +158,19 @@ fn message_loop() {
                     TranslateMessage(&message);
                     DispatchMessageW(&message);
                 }
+                // A closing game does not always cause a foreground event.
+                if with_app(|app| app.front_window) != Some(GetForegroundWindow()) {
+                    foreground_changed();
+                }
                 with_app(|app| {
                     if app.overlay_wanted() {
                         app.overlay.follow();
                     }
                 });
-                // Waits for the next screen refresh.
-                if DwmFlush() < 0 {
+                // Waits for the next screen refresh. Sleeps instead if there is nothing to wait
+                // for, such as when the screen is off.
+                let start = Instant::now();
+                if DwmFlush() < 0 || start.elapsed() < Duration::from_millis(1) {
                     Sleep(8);
                 }
             } else {
@@ -184,21 +195,33 @@ fn apply_system_cursors() {
 
 fn foreground_changed() {
     // SAFETY: takes no parameters.
-    let exe = shell::exe_of(unsafe { GetForegroundWindow() });
-    with_app(|app| match exe {
-        Some(exe) if !is_shell(&exe) => {
-            app.last_app = Some(exe);
-            app.in_front = true;
+    let front_window = unsafe { GetForegroundWindow() };
+    let exe = shell::exe_of(front_window);
+    with_app(|app| {
+        app.front_window = front_window;
+        match exe {
+            Some(exe) if !is_shell(&exe) => {
+                app.last_app = Some(exe);
+                app.in_front = true;
+            }
+            _ => app.in_front = false,
         }
-        _ => app.in_front = false,
     });
 }
 
-/// The taskbar comes to the front when the user opens our menu, so it is never "the last app".
+/// Parts of Windows that come to the front on the way to our menu are never "the last app".
 fn is_shell(exe: &str) -> bool {
-    ["explorer.exe", "pinkpoint.exe", "ShellExperienceHost.exe"]
-        .iter()
-        .any(|name| name.eq_ignore_ascii_case(exe))
+    [
+        "explorer.exe",
+        "pinkpoint.exe",
+        "SearchApp.exe",
+        "SearchHost.exe",
+        "ShellExperienceHost.exe",
+        "ShellHost.exe",
+        "StartMenuExperienceHost.exe",
+    ]
+    .iter()
+    .any(|name| name.eq_ignore_ascii_case(exe))
 }
 
 unsafe extern "system" fn on_foreground(
@@ -211,6 +234,10 @@ unsafe extern "system" fn on_foreground(
     _: u32,
 ) {
     foreground_changed();
+    // This runs inside GetMessageW, which keeps waiting afterwards. An empty message makes the
+    // loop check whether the overlay is needed.
+    // SAFETY: without a window, the message goes to this thread.
+    unsafe { PostMessageW(null_mut(), WM_NULL, 0, 0) };
 }
 
 fn change_config(change: impl FnOnce(&mut Config)) {

@@ -88,6 +88,13 @@ pub fn set_starts_with_windows(on: bool) {
     }
 }
 
+/// Points the start-up entry at this exe again, in case the user moved it.
+pub fn refresh_start_entry() {
+    if starts_with_windows() {
+        set_starts_with_windows(true);
+    }
+}
+
 fn config_path() -> Option<PathBuf> {
     Some(PathBuf::from(env::var_os("APPDATA")?).join("Pinkpoint\\config.txt"))
 }

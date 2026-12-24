@@ -29,7 +29,7 @@ jobs:
           New-Item dist -ItemType Directory | Out-Null
           Copy-Item target/release/pinkpoint.exe dist/Pinkpoint.exe
           $hash = (Get-FileHash dist/Pinkpoint.exe -Algorithm SHA256).Hash.ToLower()
-          "$hash  Pinkpoint.exe" | Set-Content dist/Pinkpoint.exe.sha256
+          "$hash  Pinkpoint.exe`n" | Set-Content -NoNewline dist/Pinkpoint.exe.sha256
           "Size: $((Get-Item dist/Pinkpoint.exe).Length) bytes, SHA-256: $hash"
       - uses: actions/upload-artifact@v7
         if: always()

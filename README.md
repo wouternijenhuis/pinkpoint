@@ -33,7 +33,7 @@ The overlay has limits:
 
 **Anti-cheat:** Pinkpoint does not inject code, open the game's process, or change game files. I found no statement from Riot that allows or forbids cursor overlays, so using one is your own call. It has not been tested in League yet.
 
-Windows can scale cursors itself. They are exactly 48 pixels at the default mouse pointer size.
+Windows can scale cursors itself. They are exactly 48 pixels at the default mouse pointer size and 100% display scaling. Other settings have not been tested.
 
 ## Build
 

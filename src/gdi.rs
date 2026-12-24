@@ -1,7 +1,7 @@
 //! Turns pixels into Windows bitmaps and cursors.
 
 use pinkpoint::art::{Colour, Image, SIZE};
-use std::ptr::{null, null_mut};
+use std::ptr::null_mut;
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS,
     DeleteObject, HBITMAP,
@@ -39,9 +39,10 @@ pub fn bitmap(pixels: &[u32]) -> HBITMAP {
 /// Creates a cursor that the caller owns. Returns null on failure.
 pub fn cursor(image: &Image, colour: Colour) -> HCURSOR {
     let colour_bitmap = bitmap(&image.pixels(colour));
+    let empty_mask = [0u8; SIZE * SIZE / 8];
     // SAFETY: plain GDI calls. CreateIconIndirect copies both bitmaps.
     unsafe {
-        let mask = CreateBitmap(SIZE as i32, SIZE as i32, 1, 1, null());
+        let mask = CreateBitmap(SIZE as i32, SIZE as i32, 1, 1, empty_mask.as_ptr().cast());
         let info = ICONINFO {
             fIcon: 0,
             xHotspot: image.hotspot.0 as u32,
