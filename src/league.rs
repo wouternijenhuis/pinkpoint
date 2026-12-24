@@ -72,6 +72,13 @@ pub struct RunePage {
     primary: i64,
     secondary: i64,
     perks: Vec<i64>,
+    /// Summoner spells that go with the page.
+    pub spells: Vec<i64>,
+}
+
+fn numbers(value: &Value) -> Vec<i64> {
+    let list = value.as_array().map_or(&[][..], Vec::as_slice);
+    list.iter().filter_map(Value::as_i64).collect()
 }
 
 fn style_name(id: i64) -> &'static str {
@@ -109,6 +116,7 @@ pub fn rune_pages(recommended: &Value) -> Vec<RunePage> {
             primary: page["primaryPerkStyleId"].as_i64()?,
             secondary,
             perks,
+            spells: numbers(&page["summonerSpellIds"]),
         })
     };
     let pages = recommended.as_array().map_or(&[][..], Vec::as_slice);
@@ -123,7 +131,25 @@ impl RunePage {
             "primary": self.primary,
             "secondary": self.secondary,
             "runes": self.perks,
+            "keystone": self.keystone,
+            "spells": self.spells,
         })
+    }
+
+    /// The opposite of `describe`, for a page that the window sends back.
+    pub fn from_window(page: &Value) -> Option<Self> {
+        let text = |key: &str| page[key].as_str().unwrap_or("").to_owned();
+        let perks = numbers(&page["runes"]);
+        let read = Self {
+            title: text("title"),
+            keystone: text("keystone"),
+            detail: String::new(),
+            primary: page["primary"].as_i64()?,
+            secondary: page["secondary"].as_i64()?,
+            perks,
+            spells: numbers(&page["spells"]),
+        };
+        (read.perks.len() == 9 && !read.keystone.is_empty()).then_some(read)
     }
 
     pub fn to_json(&self, name: &str) -> String {
@@ -136,6 +162,109 @@ impl RunePage {
         })
         .to_string()
     }
+}
+
+/// `wanted` in the order that keeps a spell on the key where the player already has it.
+pub fn spell_order(current: [i64; 2], wanted: &[i64]) -> Option<[i64; 2]> {
+    let &[first, second] = wanted else {
+        return None;
+    };
+    if current[0] == second || current[1] == first {
+        Some([second, first])
+    } else {
+        Some([first, second])
+    }
+}
+
+/// Everything about champion select that the window shows. Names are left out, because League hides
+/// them from the players too.
+pub fn draft(session: &Value) -> Value {
+    let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
+    let number = |value: &Value| value.as_i64().unwrap_or(0);
+    let own_cell = number(&session["localPlayerCellId"]);
+    // Rounds of actions, each a list.
+    let actions: Vec<Value> = list(&session["actions"]).iter().flat_map(list).collect();
+    let team = |players: &Value| -> Vec<Value> {
+        list(players)
+            .iter()
+            .map(|player| {
+                let cell = &player["cellId"];
+                let has = |kind: &str, key: &str| {
+                    actions.iter().any(|action| {
+                        action["actorCellId"] == *cell
+                            && action["type"] == kind
+                            && action[key] == true
+                    })
+                };
+                json!({
+                    "me": number(cell) == own_cell,
+                    "champion": number(&player["championId"]),
+                    "planned": number(&player["championPickIntent"]),
+                    "role": player["assignedPosition"].as_str().unwrap_or("").to_uppercase(),
+                    "spells": [number(&player["spell1Id"]), number(&player["spell2Id"])],
+                    "locked": has("pick", "completed"),
+                    "picking": has("pick", "isInProgress"),
+                    "banning": has("ban", "isInProgress"),
+                })
+            })
+            .collect()
+    };
+    let bans = |key: &str, ours: bool| -> Vec<i64> {
+        let told: Vec<i64> = numbers(&session["bans"][key]);
+        let told: Vec<i64> = told.into_iter().filter(|&id| id > 0).collect();
+        if !told.is_empty() {
+            return told;
+        }
+        // The summary can come later than the bans themselves.
+        actions
+            .iter()
+            .filter(|action| action["type"] == "ban" && action["completed"] == true)
+            .filter(|action| action["isAllyAction"].as_bool().unwrap_or(true) == ours)
+            .map(|action| number(&action["championId"]))
+            .filter(|&id| id > 0)
+            .collect()
+    };
+    let timer = &session["timer"];
+    json!({
+        "mine": team(&session["myTeam"]),
+        "theirs": team(&session["theirTeam"]),
+        "bans": {"mine": bans("myTeamBans", true), "theirs": bans("theirTeamBans", false)},
+        "phase": timer["phase"].as_str().unwrap_or(""),
+        "left": if timer["isInfinite"] == true { -1 } else { number(&timer["adjustedTimeLeftInPhase"]) },
+        "total": number(&timer["totalTimeInPhase"]),
+        "bench": list(&session["benchChampions"])
+            .iter()
+            .map(|one| number(&one["championId"]))
+            .collect::<Vec<_>>(),
+        "has_bench": session["benchEnabled"] == true,
+        "rerolls": number(&session["rerollsRemaining"]),
+        "queue": number(&session["queueId"]),
+    })
+}
+
+/// The group that is about to play. `names` holds what is known about each account number.
+pub fn lobby(lobby: &Value, names: &impl Fn(&str) -> Option<String>) -> Value {
+    let members = lobby["members"].as_array().map_or(&[][..], Vec::as_slice);
+    let own = &lobby["localMember"]["puuid"];
+    json!({
+        "queue": lobby["gameConfig"]["queueId"],
+        "members": members.iter().map(|member| {
+            let puuid = member["puuid"].as_str().unwrap_or("");
+            let role = |key: &str| match member[key].as_str() {
+                None | Some("UNSELECTED") => String::new(),
+                Some(role) => role.to_owned(),
+            };
+            json!({
+                "me": member["puuid"] == *own,
+                "name": names(puuid).unwrap_or_default(),
+                "icon": member["summonerIconId"],
+                "level": member["summonerLevel"],
+                "leader": member["isLeader"] == true,
+                "bot": member["isBot"] == true,
+                "roles": [role("firstPositionPreference"), role("secondPositionPreference")],
+            })
+        }).collect::<Vec<_>>(),
+    })
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -180,11 +309,16 @@ pub fn lolalytics_url(champion: &str, enemy: Option<&str>) -> String {
     )
 }
 
-/// The player's numbers and the objective timers, one line each, plus the Lolalytics link.
+/// What is known about the running game.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Game {
+    /// CS, KDA and gold, one line each, for the panel in the game.
     pub lines: Vec<String>,
+    /// Dragon and Baron, also for the panel. Empty outside Summoner's Rift.
+    pub timers: Vec<String>,
     pub url: Option<String>,
+    /// The same and more, for the window.
+    pub detail: Value,
 }
 
 /// Reads four answers of the Live Client Data API. `None` while loading or spectating.
@@ -197,7 +331,7 @@ pub fn game(active: &Value, players: &Value, stats: &Value, events: &Value) -> O
 
     let cs = score("creepScore");
     let per_minute = cs as f64 / (time / 60.0).max(1.0);
-    let mut lines = vec![
+    let lines = vec![
         format!("CS {cs}  ({per_minute:.1}/min)"),
         format!(
             "KDA {}/{}/{}",
@@ -207,12 +341,24 @@ pub fn game(active: &Value, players: &Value, stats: &Value, events: &Value) -> O
         ),
         format!("Gold {:.0}", active["currentGold"].as_f64().unwrap_or(0.0)),
     ];
+    let mut objectives = Vec::new();
     // Other modes have different timers.
     let standard = matches!(stats["gameMode"].as_str(), Some("CLASSIC" | "PRACTICETOOL"));
     if standard && stats["mapNumber"].as_i64() == Some(SUMMONERS_RIFT) {
         let events = events["Events"].as_array().map_or(&[][..], Vec::as_slice);
-        lines.extend(objective_lines(time, events, players));
+        objectives = objective_times(events, players).to_vec();
     }
+    let timers = objectives
+        .iter()
+        .map(|(name, spawn)| {
+            let left = (spawn - time).ceil() as i64;
+            if left > 0 {
+                format!("{name} {}:{:02}", left / 60, left % 60)
+            } else {
+                format!("{name} is up")
+            }
+        })
+        .collect();
 
     let position = me["position"]
         .as_str()
@@ -223,7 +369,95 @@ pub fn game(active: &Value, players: &Value, stats: &Value, events: &Value) -> O
             .find(|player| player["position"] == position && player["team"] != me["team"])
     });
     let url = internal_name(me).map(|name| lolalytics_url(name, enemy.and_then(internal_name)));
-    Some(Game { lines, url })
+    let shown = |player: &Value| {
+        let score = |name: &str| player["scores"][name].as_f64().unwrap_or(0.0) as i64;
+        let mut items: Vec<(i64, i64)> = player["items"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice)
+            .iter()
+            .filter_map(|item| Some((item["slot"].as_i64()?, item["itemID"].as_i64()?)))
+            .collect();
+        items.sort_unstable();
+        json!({
+            "me": std::ptr::eq(player, me),
+            "ours": player["team"] == me["team"],
+            "alias": internal_name(player),
+            "champion": player["championName"],
+            "role": player["position"].as_str().filter(|role| *role != "NONE").unwrap_or(""),
+            "level": player["level"],
+            "kills": score("kills"),
+            "deaths": score("deaths"),
+            "assists": score("assists"),
+            "cs": score("creepScore"),
+            "vision": score("wardScore"),
+            "items": items.into_iter().map(|(_, id)| id).collect::<Vec<_>>(),
+        })
+    };
+    let ability = |key: &str| {
+        active["abilities"][key]["abilityLevel"]
+            .as_i64()
+            .unwrap_or(0)
+    };
+    let detail = json!({
+        "time": time as i64,
+        "mode": stats["gameMode"],
+        "gold": active["currentGold"].as_f64().unwrap_or(0.0) as i64,
+        "level": active["level"],
+        "skills": {"Q": ability("Q"), "W": ability("W"), "E": ability("E"), "R": ability("R")},
+        "players": players.iter().map(shown).collect::<Vec<_>>(),
+        "objectives": objectives
+            .iter()
+            .map(|(name, spawn)| json!({"name": name, "at": *spawn as i64}))
+            .collect::<Vec<_>>(),
+    });
+    Some(Game {
+        lines,
+        timers,
+        url,
+        detail,
+    })
+}
+
+/// Writes down items and skills while a game runs, because League's history does not tell their
+/// order.
+#[derive(Default)]
+pub struct Watched {
+    items: Vec<(i64, i64)>,
+    skills: String,
+    levels: [i64; 4],
+    /// The game was already going, so the start is missing.
+    late: bool,
+    started: bool,
+}
+
+impl Watched {
+    pub fn follow(&mut self, game: &Value) {
+        let time = game["time"].as_i64().unwrap_or(0);
+        let levels = ["Q", "W", "E", "R"].map(|key| game["skills"][key].as_i64().unwrap_or(0));
+        if !self.started {
+            self.started = true;
+            self.late = time > 90 || levels.iter().sum::<i64>() > 1;
+        }
+        for (index, key) in ['Q', 'W', 'E', 'R'].into_iter().enumerate() {
+            for _ in self.levels[index]..levels[index] {
+                self.skills.push(key);
+            }
+        }
+        self.levels = levels;
+        let players = game["players"].as_array().map_or(&[][..], Vec::as_slice);
+        let mine = players.iter().find(|player| player["me"] == true);
+        for id in mine.map_or(Vec::new(), |me| numbers(&me["items"])) {
+            if !self.items.iter().any(|(_, seen)| *seen == id) {
+                self.items.push((time, id));
+            }
+        }
+    }
+
+    /// `None` if the start was missed, since half an order would mislead.
+    pub fn build(&self) -> Option<Value> {
+        (self.started && !self.late && !self.items.is_empty())
+            .then(|| json!({"items": self.items, "skills": self.skills}))
+    }
 }
 
 /// `game_character_displayname_MonkeyKing` becomes `MonkeyKing`.
@@ -235,8 +469,9 @@ fn internal_name(player: &Value) -> Option<&str> {
         .filter(|name| !name.is_empty())
 }
 
-/// Counts from the kills that the game announces to everyone.
-fn objective_lines(time: f64, events: &[Value], players: &[Value]) -> [String; 2] {
+/// When dragon and Baron appear, in seconds. Counts from the kills that the game announces to
+/// everyone.
+fn objective_times(events: &[Value], players: &[Value]) -> [(&'static str, f64); 2] {
     let team_of = |name: &Value| {
         let name = name.as_str().filter(|name| !name.is_empty())?;
         let player = players.iter().find(|player| {
@@ -273,15 +508,7 @@ fn objective_lines(time: f64, events: &[Value], players: &[Value]) -> [String; 2
             _ => {}
         }
     }
-    let line = |name: &str, spawn: f64| {
-        let left = (spawn - time).ceil() as i64;
-        if left > 0 {
-            format!("{name} {}:{:02}", left / 60, left % 60)
-        } else {
-            format!("{name} is up")
-        }
-    };
-    [line(dragon, dragon_at), line("Baron", baron_at)]
+    [(dragon, dragon_at), ("Baron", baron_at)]
 }
 
 #[cfg(test)]
@@ -407,12 +634,14 @@ mod tests {
     fn sample(time: f64, mode: &str, events: Value) -> Option<Game> {
         let player = |name: &str, team: &str, champion: &str| {
             json!({"riotId": format!("{name}#EUW"), "riotIdGameName": name, "team": team,
-                   "position": "TOP",
+                   "position": "TOP", "level": 9,
+                   "items": [{"slot": 1, "itemID": 3047}, {"slot": 0, "itemID": 1054}],
                    "rawChampionName": format!("game_character_displayname_{champion}"),
                    "scores": {"kills": 3, "deaths": 1, "assists": 5, "creepScore": 80}})
         };
         game(
-            &json!({"riotId": "Me#EUW", "currentGold": 1250.4}),
+            &json!({"riotId": "Me#EUW", "currentGold": 1250.4,
+                    "abilities": {"Q": {"abilityLevel": 3}, "Passive": {}}}),
             &json!([
                 player("Foe", "CHAOS", "Teemo"),
                 player("Me", "ORDER", "Malphite")
@@ -425,30 +654,28 @@ mod tests {
     #[test]
     fn shows_numbers_and_first_spawns() {
         let game = sample(240.0, "CLASSIC", json!([])).unwrap();
+        assert_eq!(game.lines, ["CS 80  (20.0/min)", "KDA 3/1/5", "Gold 1250"]);
+        assert_eq!(game.timers, ["Dragon 1:00", "Baron 16:00"]);
+        let me = &game.detail["players"][1];
         assert_eq!(
-            game.lines,
-            [
-                "CS 80  (20.0/min)",
-                "KDA 3/1/5",
-                "Gold 1250",
-                "Dragon 1:00",
-                "Baron 16:00"
-            ]
+            (&me["me"], &me["alias"]),
+            (&json!(true), &json!("Malphite"))
         );
+        assert_eq!(me["items"], json!([1054, 3047]));
+        assert_eq!(game.detail["skills"]["Q"], 3);
+        assert!(!game.detail.to_string().contains("EUW"), "shows a name");
         assert_eq!(
             game.url.as_deref(),
             Some("https://lolalytics.com/lol/malphite/vs/teemo/build/")
         );
-        assert_eq!(
-            sample(240.0, "SWIFTPLAY", json!([])).unwrap().lines.len(),
-            3
-        );
+        let other = sample(240.0, "SWIFTPLAY", json!([])).unwrap();
+        assert!(other.timers.is_empty());
     }
 
     #[test]
     fn follows_dragons_and_baron() {
         let drake = |at: i64, killer: &str, kind: &str| json!({"EventName": "DragonKill", "EventTime": at, "KillerName": killer, "DragonType": kind});
-        let timers = |time, events| sample(time, "CLASSIC", events).unwrap().lines[3..].to_vec();
+        let timers = |time, events| sample(time, "CLASSIC", events).unwrap().timers;
         assert_eq!(
             timers(400.0, json!([drake(310, "Me", "Fire")])),
             ["Dragon 3:30", "Baron 13:20"]
@@ -467,6 +694,72 @@ mod tests {
             timers(2000.0, json!(events)),
             ["Elder is up", "Baron is up"]
         );
+    }
+
+    #[test]
+    fn watches_a_whole_game() {
+        let at = |time: i64, q: i64, w: i64, items: Value| {
+            json!({"time": time, "skills": {"Q": q, "W": w},
+                   "players": [{"me": false, "items": [9]}, {"me": true, "items": items}]})
+        };
+        let mut watched = Watched::default();
+        watched.follow(&at(10, 0, 0, json!([1054])));
+        watched.follow(&at(95, 1, 0, json!([1054])));
+        watched.follow(&at(300, 1, 2, json!([1054, 3047])));
+        assert_eq!(
+            watched.build(),
+            Some(json!({"items": [[10, 1054], [300, 3047]], "skills": "QWW"}))
+        );
+        let mut late = Watched::default();
+        late.follow(&at(700, 3, 2, json!([1054])));
+        assert_eq!(late.build(), None);
+        assert_eq!(Watched::default().build(), None);
+    }
+
+    #[test]
+    fn describes_the_draft_without_names() {
+        let session = json!({
+            "localPlayerCellId": 1, "queueId": 420,
+            "myTeam": [
+                {"cellId": 0, "championId": 0, "championPickIntent": 17, "assignedPosition": "jungle",
+                 "gameName": "Hidden", "spell1Id": 0, "spell2Id": 0},
+                {"cellId": 1, "championId": 54, "assignedPosition": "top", "spell1Id": 4, "spell2Id": 12}],
+            "theirTeam": [{"cellId": 5, "championId": 99, "assignedPosition": ""}],
+            "actions": [
+                [{"actorCellId": 0, "type": "ban", "completed": true, "championId": 23, "isAllyAction": true},
+                 {"actorCellId": 5, "type": "ban", "completed": true, "championId": 24, "isAllyAction": false}],
+                [{"actorCellId": 1, "type": "pick", "completed": true, "championId": 54}],
+                [{"actorCellId": 0, "type": "pick", "isInProgress": true, "championId": 0}]],
+            "bans": {"myTeamBans": [], "theirTeamBans": []},
+            "timer": {"phase": "BAN_PICK", "adjustedTimeLeftInPhase": 24000, "totalTimeInPhase": 30000}});
+        let board = draft(&session);
+        assert_eq!(board["mine"][0]["picking"], true);
+        assert_eq!(board["mine"][0]["planned"], 17);
+        assert_eq!(board["mine"][1]["me"], true);
+        assert_eq!(board["mine"][1]["locked"], true);
+        assert_eq!(board["bans"], json!({"mine": [23], "theirs": [24]}));
+        assert_eq!(board["left"], 24000);
+        assert!(!board.to_string().contains("Hidden"));
+        assert_eq!(draft(&json!({}))["mine"], json!([]));
+    }
+
+    #[test]
+    fn spells_stay_on_their_keys() {
+        assert_eq!(spell_order([4, 14], &[4, 12]), Some([4, 12]));
+        assert_eq!(spell_order([14, 4], &[4, 12]), Some([12, 4]));
+        assert_eq!(spell_order([12, 14], &[4, 12]), Some([12, 4]));
+        assert_eq!(spell_order([1, 3], &[4, 12]), Some([4, 12]));
+        assert_eq!(spell_order([4, 12], &[]), None);
+    }
+
+    #[test]
+    fn pages_come_back_from_the_window() {
+        let page = &rune_pages(&recommended(9))[0];
+        let back = RunePage::from_window(&page.describe()).unwrap();
+        assert_eq!(back.to_json("x"), page.to_json("x"));
+        let mut broken = page.describe();
+        broken["runes"] = json!([1, 2]);
+        assert_eq!(RunePage::from_window(&broken), None);
     }
 
     #[test]

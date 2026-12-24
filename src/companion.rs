@@ -1,8 +1,9 @@
 //! Watches League from a separate thread, so a slow answer never delays the cursor.
 
 use crate::lcu::{Client, Lcu};
-use pinkpoint::league::{self, Game, Pick, RunePage, SaveTo};
+use pinkpoint::league::{self, Game, Pick, RunePage, SaveTo, Watched};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
@@ -20,14 +21,23 @@ pub enum View {
     #[default]
     Nothing,
     /// Connected to the League client, with nothing to choose or count yet.
-    Waiting(&'static str),
-    Runes {
+    Waiting {
+        text: &'static str,
+        /// As League calls the moment, such as `ReadyCheck`.
+        phase: String,
+        /// Who is in the group, and whether a match was found.
+        lobby: Value,
+    },
+    /// Champion select. Without a champion yet, `id` is 0 and there are no pages.
+    Draft {
         id: i64,
         champion: String,
         pages: Vec<RunePage>,
         /// How the last click went.
         note: Option<String>,
         url: Option<String>,
+        /// Both teams, bans and the clock.
+        board: Value,
     },
     Game(Game),
 }
@@ -35,8 +45,8 @@ pub enum View {
 impl View {
     pub fn url(&self) -> Option<&str> {
         match self {
-            Self::Nothing | Self::Waiting(_) => None,
-            Self::Runes { url, .. } => url.as_deref(),
+            Self::Nothing | Self::Waiting { .. } => None,
+            Self::Draft { url, .. } => url.as_deref(),
             Self::Game(game) => game.url.as_deref(),
         }
     }
@@ -45,15 +55,19 @@ impl View {
     pub fn describe(&self) -> Value {
         match self {
             Self::Nothing => json!({"kind": "nothing"}),
-            Self::Waiting(text) => json!({"kind": "waiting", "text": text}),
-            Self::Runes {
+            Self::Waiting { phase, lobby, .. } => {
+                json!({"kind": "waiting", "phase": phase, "lobby": lobby})
+            }
+            Self::Draft {
                 id,
                 champion,
                 pages,
                 note,
                 url,
+                board,
             } => json!({
-                "kind": "runes",
+                "kind": "draft",
+                "board": board,
                 "id": id,
                 "champion": champion,
                 "pages": pages.iter().map(RunePage::describe).collect::<Vec<_>>(),
@@ -62,7 +76,7 @@ impl View {
             }),
             Self::Game(game) => json!({
                 "kind": "game",
-                "lines": game.lines,
+                "game": game.detail,
                 "link": game.url.is_some(),
             }),
         }
@@ -174,6 +188,10 @@ struct League {
     newest: Option<i64>,
     /// The game whose LP change is stored.
     lp_game: Option<i64>,
+    /// The running game, with its number once League told it.
+    watched: Option<(Option<i64>, Watched)>,
+    /// Names of the group, by account number.
+    names: HashMap<String, String>,
 }
 
 impl League {
@@ -188,6 +206,8 @@ impl League {
             remembered: false,
             newest: None,
             lp_game: None,
+            watched: None,
+            names: HashMap::new(),
         }
     }
 
@@ -204,10 +224,11 @@ impl League {
         if phase != Some("ChampSelect") {
             self.pick = None;
         }
+        if !matches!(phase, Some("InProgress" | "Reconnect") | None) {
+            self.store_build();
+        }
         match phase {
-            Some("ChampSelect") => self
-                .runes()
-                .unwrap_or(View::Waiting("Pick a champion to see runes")),
+            Some("ChampSelect") => self.draft().unwrap_or(View::Nothing),
             // Without an answer the client may be closed while a game is still running.
             Some("InProgress" | "Reconnect") | None => {
                 self.remembered = false;
@@ -225,7 +246,11 @@ impl League {
                     self.remembered = phase != "EndOfGame" || newest != self.newest;
                     self.newest = newest;
                 }
-                View::Waiting("Runes appear in champion select")
+                View::Waiting {
+                    text: "Runes appear in champion select",
+                    phase: phase.to_owned(),
+                    lobby: self.lobby(phase),
+                }
             }
         }
     }
@@ -248,35 +273,72 @@ impl League {
         Some(())
     }
 
-    fn runes(&mut self) -> Option<View> {
-        let pick = league::pick(&self.lcu.get("/lol-champ-select/v1/session")?)?;
+    fn lobby(&mut self, phase: &str) -> Value {
+        if !matches!(phase, "Lobby" | "Matchmaking" | "ReadyCheck") {
+            return Value::Null;
+        }
+        let Some(lobby) = self.lcu.get("/lol-lobby/v2/lobby") else {
+            return Value::Null;
+        };
+        let members = lobby["members"].as_array().map_or(&[][..], Vec::as_slice);
+        for puuid in members.iter().filter_map(|member| member["puuid"].as_str()) {
+            if puuid.is_empty() || self.names.contains_key(puuid) {
+                continue;
+            }
+            let who = self
+                .lcu
+                .get(&format!("/lol-summoner/v2/summoners/puuid/{puuid}"));
+            if let Some(name) = who.as_ref().and_then(|who| who["gameName"].as_str()) {
+                self.names.insert(puuid.to_owned(), name.to_owned());
+            }
+        }
+        let mut shown = league::lobby(&lobby, &|puuid| self.names.get(puuid).cloned());
+        if phase == "ReadyCheck"
+            && let Some(ready) = self.lcu.get("/lol-matchmaking/v1/ready-check")
+        {
+            shown["ready"] = json!({
+                "open": ready["state"] == "InProgress",
+                "answer": ready["playerResponse"],
+                "passed": ready["timer"],
+            });
+        }
+        shown
+    }
+
+    fn draft(&mut self) -> Option<View> {
+        let session = self.lcu.get("/lol-champ-select/v1/session")?;
+        let board = league::draft(&session);
+        let id = league::pick(&session).map_or(0, |pick| pick.champion);
+        // Without an answer about runes, the teams are still worth showing.
+        let known = self.find_runes(&session).is_some();
+        Some(View::Draft {
+            id,
+            champion: self.champion(id, "name").unwrap_or_default(),
+            pages: if known {
+                self.pages.clone()
+            } else {
+                Vec::new()
+            },
+            note: self.note.clone(),
+            url: self
+                .champion(id, "alias")
+                .map(|alias| league::lolalytics_url(&alias, None)),
+            board,
+        })
+    }
+
+    fn find_runes(&mut self, session: &Value) -> Option<()> {
+        let pick = league::pick(session)?;
         let map = self.lcu.get("/lol-gameflow/v1/session")?["map"]["id"].as_i64()?;
         let wanted = (pick, map);
         if self.pick.as_ref() != Some(&wanted) {
             let (Pick { champion, position }, map) = &wanted;
             // Tried again a second later if there is no answer.
-            let recommended = self.lcu.get(&format!(
-                "/lol-perks/v1/recommended-pages/champion/{champion}/position/{position}/map/{map}"
-            ))?;
-            self.pages = league::rune_pages(&recommended);
+            self.pages = self.lcu.rune_pages(*champion, position, *map)?;
             self.note = None;
             self.pick = Some(wanted.clone());
         }
-        if self.pages.is_empty() {
-            return None;
-        }
-        let id = wanted.0.champion;
-        Some(View::Runes {
-            id,
-            champion: self
-                .champion(id, "name")
-                .unwrap_or_else(|| "your champion".into()),
-            pages: self.pages.clone(),
-            note: self.note.clone(),
-            url: self
-                .champion(id, "alias")
-                .map(|alias| league::lolalytics_url(&alias, None)),
-        })
+        Some(())
     }
 
     fn champion(&mut self, id: i64, key: &str) -> Option<String> {
@@ -294,57 +356,114 @@ impl League {
         champion[key].as_str().map(str::to_owned)
     }
 
-    fn game(&self) -> Option<Game> {
-        league::game(
+    fn game(&mut self) -> Option<Game> {
+        let game = league::game(
             &self.lcu.live("activeplayer")?,
             &self.lcu.live("playerlist")?,
             &self.lcu.live("gamestats")?,
             &self.lcu.live("eventdata")?,
-        )
+        )?;
+        let (id, watched) = self.watched.get_or_insert_default();
+        watched.follow(&game.detail);
+        if id.is_none() {
+            *id = self
+                .lcu
+                .get("/lol-gameflow/v1/session")
+                .and_then(|session| session["gameData"]["gameId"].as_i64())
+                .filter(|&id| id > 0);
+        }
+        Some(game)
     }
 
-    fn save(&mut self, champion: i64, page: &RunePage) {
-        self.note = Some(match self.try_save(champion, page) {
-            Some(Some(name)) => format!("Saved in League as \"{name}\""),
-            Some(None) => "No free rune page. Nothing changed".to_owned(),
-            None => "League did not accept this. Check your runes".to_owned(),
-        });
-    }
-
-    /// Returns the name of the page. `Some(None)` means that there was no room and nothing was
-    /// changed.
-    fn try_save(&mut self, champion: i64, page: &RunePage) -> Option<Option<String>> {
-        let champion = self.champion(champion, "name")?;
-        let name = format!("{champion} - {}", page.keystone);
+    /// Called once the game is over.
+    fn store_build(&mut self) -> Option<()> {
+        let (id, watched) = self.watched.take()?;
+        let (id, build) = (id?, watched.build()?);
         let account = self.lcu.account()?;
-        let puuid = account["puuid"].as_str()?;
-        let made = self.lcu.with_store(puuid, |store| store.rune_page())?;
-        let pages = self.lcu.get("/lol-perks/v1/pages")?;
-        let inventory = self.lcu.get("/lol-perks/v1/inventory")?;
-        let made = made.as_ref().map(|(id, name)| (*id, name.as_str()));
-        let body = page.to_json(&name);
-        let id = match league::save_target(&pages, &inventory, made) {
-            SaveTo::NoRoom => return Some(None),
-            SaveTo::Replace(id) => {
-                let path = format!("/lol-perks/v1/pages/{id}");
-                self.lcu.request("PUT", &path, &body)?;
-                id
-            }
-            SaveTo::NewPage => {
-                self.lcu.request("POST", "/lol-perks/v1/pages", &body)?["id"].as_i64()?
-            }
-        };
-        // League may shorten the name, and the next save has to recognise it.
-        let saved = self.lcu.get(&format!("/lol-perks/v1/pages/{id}"));
-        let name = saved
-            .as_ref()
-            .and_then(|page| page["name"].as_str())
-            .unwrap_or(&name)
-            .to_owned();
-        self.lcu
-            .with_store(puuid, |store| store.set_rune_page(id, &name));
-        self.lcu
-            .request("PUT", "/lol-perks/v1/currentpage", &id.to_string())?;
-        Some(Some(name))
+        self.lcu.with_store(account["puuid"].as_str()?, |store| {
+            store.add_build(id, build);
+        })
     }
+
+    /// Runs once per click in the panel.
+    fn save(&mut self, champion: i64, page: &RunePage) {
+        let name = self.champion(champion, "name").unwrap_or_default();
+        self.note = Some(save_setup(&self.lcu, champion, &name, page));
+    }
+}
+
+/// Saves a rune page in League and selects it. In champion select it also sets the summoner spells
+/// that go with the page. Returns what to tell the user.
+pub fn save_setup(lcu: &Lcu, id: i64, champion: &str, page: &RunePage) -> String {
+    let _alone = lcu.saving.lock().unwrap_or_else(PoisonError::into_inner);
+    let spells = save_spells(lcu, id, &page.spells).is_some();
+    let runes = save_runes(lcu, champion, page);
+    if spells {
+        format!("{runes}. Spells are set")
+    } else {
+        runes
+    }
+}
+
+fn save_runes(lcu: &Lcu, champion: &str, page: &RunePage) -> String {
+    match try_save(lcu, champion, page) {
+        Some(Some(name)) => format!("Saved in League as \"{name}\""),
+        Some(None) => "No free rune page. Nothing changed".to_owned(),
+        None => "League did not accept this. Check your runes".to_owned(),
+    }
+}
+
+/// Returns the name of the page. `Some(None)` means that there was no room and nothing was changed.
+fn try_save(lcu: &Lcu, champion: &str, page: &RunePage) -> Option<Option<String>> {
+    if champion.is_empty() {
+        return None;
+    }
+    let name = format!("{champion} - {}", page.keystone);
+    let account = lcu.account()?;
+    let puuid = account["puuid"].as_str()?;
+    let made = lcu.with_store(puuid, |store| store.rune_page())?;
+    let pages = lcu.get("/lol-perks/v1/pages")?;
+    let inventory = lcu.get("/lol-perks/v1/inventory")?;
+    let made = made.as_ref().map(|(id, name)| (*id, name.as_str()));
+    let body = page.to_json(&name);
+    let id = match league::save_target(&pages, &inventory, made) {
+        SaveTo::NoRoom => return Some(None),
+        SaveTo::Replace(id) => {
+            let path = format!("/lol-perks/v1/pages/{id}");
+            lcu.request("PUT", &path, &body)?;
+            id
+        }
+        SaveTo::NewPage => lcu.request("POST", "/lol-perks/v1/pages", &body)?["id"].as_i64()?,
+    };
+    // League may shorten the name, and the next save has to recognise it.
+    let saved = lcu.get(&format!("/lol-perks/v1/pages/{id}"));
+    let name = saved
+        .as_ref()
+        .and_then(|page| page["name"].as_str())
+        .unwrap_or(&name)
+        .to_owned();
+    lcu.with_store(puuid, |store| store.set_rune_page(id, &name));
+    lcu.request("PUT", "/lol-perks/v1/currentpage", &id.to_string())?;
+    Some(Some(name))
+}
+
+/// Sets the summoner spells in champion select. `None` if that is over, or if the player has
+/// another champion by now.
+fn save_spells(lcu: &Lcu, champion: i64, spells: &[i64]) -> Option<()> {
+    let session = lcu.get("/lol-champ-select/v1/session")?;
+    if league::pick(&session)?.champion != champion {
+        return None;
+    }
+    let players = session["myTeam"].as_array()?;
+    let me = players
+        .iter()
+        .find(|player| player["cellId"] == session["localPlayerCellId"])?;
+    let current = [me["spell1Id"].as_i64()?, me["spell2Id"].as_i64()?];
+    let [first, second] = league::spell_order(current, spells)?;
+    // The skin is sent along unchanged, because League expects all three.
+    let body =
+        json!({"spell1Id": first, "spell2Id": second, "selectedSkinId": me["selectedSkinId"]});
+    let path = "/lol-champ-select/v1/session/my-selection";
+    lcu.request("PATCH", path, &body.to_string())?;
+    Some(())
 }

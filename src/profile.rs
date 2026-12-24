@@ -1,6 +1,7 @@
 //! Turns League's answers about ranks and matches into what the window shows.
 
 use serde_json::{Value, json};
+use std::collections::HashMap;
 
 const BLUE: i64 = 100;
 
@@ -78,6 +79,111 @@ fn player(participant: &Value) -> Value {
     })
 }
 
+/// Where the damage went and came from, and other totals that only the details show.
+fn amounts(stats: &Value) -> Value {
+    json!({
+        "physical": number(&stats["physicalDamageDealtToChampions"]),
+        "magic": number(&stats["magicDamageDealtToChampions"]),
+        "true": number(&stats["trueDamageDealtToChampions"]),
+        "taken": number(&stats["totalDamageTaken"]),
+        "blocked": number(&stats["damageSelfMitigated"]),
+        "healed": number(&stats["totalHeal"]),
+        "towers": number(&stats["damageDealtToTurrets"]),
+        "objectives": number(&stats["damageDealtToObjectives"]),
+        "crowd": number(&stats["timeCCingOthers"]),
+        "wards": number(&stats["wardsPlaced"]),
+        "cleared": number(&stats["wardsKilled"]),
+        "control": number(&stats["visionWardsBoughtInGame"]),
+    })
+}
+
+/// All six runes, each with the three numbers that League counted for it.
+fn runes(stats: &Value) -> Vec<Value> {
+    (0..6)
+        .filter_map(|slot| {
+            let id = number(&stats[format!("perk{slot}")]);
+            let counted: Vec<i64> = (1..4)
+                .map(|n| number(&stats[format!("perk{slot}Var{n}")]))
+                .collect();
+            (id > 0).then(|| json!({"id": id, "counted": counted}))
+        })
+        .collect()
+}
+
+pub const ROLES: [&str; 5] = ["TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY"];
+
+/// The role of every player, by participant number. League often calls the top lane "jungle" too,
+/// so Smite decides. Empty unless both teams have each role exactly once, because a wrong matchup
+/// is worse than none.
+fn roles(participants: &[Value]) -> HashMap<i64, &'static str> {
+    const SMITE: i64 = 11;
+    let mut found = HashMap::new();
+    for participant in participants {
+        let place = &participant["timeline"];
+        let smite = [&participant["spell1Id"], &participant["spell2Id"]]
+            .iter()
+            .any(|spell| number(spell) == SMITE);
+        let role = match (place["lane"].as_str(), place["role"].as_str()) {
+            _ if smite => "JUNGLE",
+            (_, Some("SUPPORT" | "DUO_SUPPORT")) => "UTILITY",
+            (Some("TOP" | "JUNGLE"), _) => "TOP",
+            (Some("MIDDLE" | "MID"), _) => "MIDDLE",
+            (Some("BOTTOM" | "BOT"), _) => "BOTTOM",
+            _ => return HashMap::new(),
+        };
+        found.insert(number(&participant["participantId"]), role);
+    }
+    let complete = participants.len() == 10
+        && [100, 200].iter().all(|&team| {
+            ROLES.iter().all(|role| {
+                participants
+                    .iter()
+                    .filter(|one| number(&one["teamId"]) == team)
+                    .filter(|one| found.get(&number(&one["participantId"])) == Some(role))
+                    .count()
+                    == 1
+            })
+        });
+    if complete { found } else { HashMap::new() }
+}
+
+/// What the match list lacks and only the full match tells: role, lane opponent and team totals.
+pub fn matchup(game: &Value, puuid: &str) -> Option<Value> {
+    let participants = game["participants"].as_array()?;
+    let me = participants
+        .iter()
+        .find(|participant| identity(game, participant)["puuid"] == puuid)?;
+    let roles = roles(participants);
+    let role = roles.get(&number(&me["participantId"]));
+    let versus = participants.iter().find(|one| {
+        role.is_some()
+            && one["teamId"] != me["teamId"]
+            && roles.get(&number(&one["participantId"])) == role
+    });
+    let total = |key: &str| -> i64 {
+        participants
+            .iter()
+            .filter(|one| one["teamId"] == me["teamId"])
+            .map(|one| number(&one["stats"][key]))
+            .sum()
+    };
+    // Named here because the match list only knows the player. For "played with" on the first page.
+    let mates: Vec<Value> = participants
+        .iter()
+        .filter(|one| one["teamId"] == me["teamId"])
+        .map(|one| identity(game, one))
+        .filter(|who| who["puuid"] != puuid && !who["puuid"].as_str().unwrap_or("").is_empty())
+        .map(|who| json!({"puuid": who["puuid"], "name": who["gameName"]}))
+        .collect();
+    Some(json!({
+        "mates": mates,
+        "role": role.unwrap_or(&""),
+        "versus": versus.map_or(0, |one| number(&one["championId"])),
+        "team_kills": total("kills"),
+        "team_damage": total("totalDamageDealtToChampions"),
+    }))
+}
+
 /// One line of the match list, from the point of view of `puuid`.
 pub fn summary(game: &Value, puuid: &str) -> Option<Value> {
     let participants = game["participants"].as_array()?;
@@ -100,6 +206,7 @@ pub fn summary(game: &Value, puuid: &str) -> Option<Value> {
     line["at"] = json!(number(&game["gameCreation"]));
     line["length"] = json!(number(&game["gameDuration"]));
     line["queue"] = json!(number(&game["queueId"]));
+    line["team"] = json!(number(&me["teamId"]));
     line["result"] = json!(result);
     line["custom"] = json!(game["gameType"] == "CUSTOM_GAME" || game["gameMode"] == "PRACTICETOOL");
     Some(line)
@@ -114,6 +221,7 @@ pub fn detail(game: &Value, timeline: &Value, puuid: &str) -> Option<Value> {
             .find(|participant| participant["participantId"] == *id)
             .map(|participant| number(&participant["teamId"]))
     };
+    let roles = roles(participants);
     let mut mine = Value::Null;
     let mut teams = Vec::new();
     let mut ids: Vec<i64> = participants
@@ -135,6 +243,13 @@ pub fn detail(game: &Value, timeline: &Value, puuid: &str) -> Option<Value> {
             let who = identity(game, participant);
             let mut entry = player(participant);
             let me = who["puuid"] == puuid;
+            let stats = &participant["stats"];
+            let number_of = number(&participant["participantId"]);
+            entry["id"] = json!(number_of);
+            entry["role"] = json!(roles.get(&number_of).unwrap_or(&""));
+            entry["primary"] = json!(number(&stats["perkPrimaryStyle"]));
+            entry["runes"] = json!(runes(stats));
+            entry["totals"] = amounts(stats);
             entry["me"] = json!(me);
             // Empty when League hides the player. The page then shows the champion instead.
             entry["name"] = json!(who["gameName"].as_str().unwrap_or(""));
@@ -142,12 +257,6 @@ pub fn detail(game: &Value, timeline: &Value, puuid: &str) -> Option<Value> {
             entry["puuid"] = json!(who["puuid"].as_str().unwrap_or(""));
             if me {
                 mine = entry.clone();
-                let runes: Vec<i64> = (0..6)
-                    .map(|slot| number(&participant["stats"][format!("perk{slot}")]))
-                    .filter(|&rune| rune > 0)
-                    .collect();
-                mine["runes"] = json!(runes);
-                mine["primary"] = json!(number(&participant["stats"]["perkPrimaryStyle"]));
                 mine["team"] = json!(id);
             }
             players.push(entry);
@@ -167,6 +276,14 @@ pub fn detail(game: &Value, timeline: &Value, puuid: &str) -> Option<Value> {
             "towers": number(&totals["towerKills"]),
             "dragons": number(&totals["dragonKills"]),
             "barons": number(&totals["baronKills"]),
+            "heralds": number(&totals["riftHeraldKills"]),
+            "grubs": number(&totals["hordeKills"]),
+            "inhibitors": number(&totals["inhibitorKills"]),
+            "bans": list(&totals["bans"])
+                .iter()
+                .map(|ban| number(&ban["championId"]))
+                .filter(|&champion| champion > 0)
+                .collect::<Vec<_>>(),
             "players": players,
         }));
     }
@@ -213,7 +330,24 @@ pub fn detail(game: &Value, timeline: &Value, puuid: &str) -> Option<Value> {
                 "at": number(&event["timestamp"]) / 1000,
                 "what": what,
                 "mine": team == my_team,
+                "x": number(&event["position"]["x"]),
+                "y": number(&event["position"]["y"]),
             }))
+        })
+        .collect();
+    let kills: Vec<Value> = frames
+        .iter()
+        .flat_map(|frame| list(&frame["events"]))
+        .filter(|event| event["type"] == "CHAMPION_KILL")
+        .map(|event| {
+            json!({
+                "at": number(&event["timestamp"]) / 1000,
+                "killer": number(&event["killerId"]),
+                "victim": number(&event["victimId"]),
+                "assists": event["assistingParticipantIds"],
+                "x": number(&event["position"]["x"]),
+                "y": number(&event["position"]["y"]),
+            })
         })
         .collect();
 
@@ -223,9 +357,62 @@ pub fn detail(game: &Value, timeline: &Value, puuid: &str) -> Option<Value> {
         "queue": number(&game["queueId"]),
         "me": mine,
         "teams": teams,
+        "map": number(&game["mapId"]),
         "lead": lead,
         "events": events,
+        "kills": kills,
+        "series": series(frames),
     }))
+}
+
+/// Gold, experience, CS and level of every player, once a minute.
+fn series(frames: &[Value]) -> Value {
+    let mut players = serde_json::Map::new();
+    for frame in frames {
+        for (id, player) in frame["participantFrames"].as_object().into_iter().flatten() {
+            let line = players
+                .entry(id.clone())
+                .or_insert_with(|| json!({"gold": [], "xp": [], "cs": [], "level": []}));
+            let cs = number(&player["minionsKilled"]) + number(&player["jungleMinionsKilled"]);
+            for (key, value) in [
+                ("gold", number(&player["totalGold"])),
+                ("xp", number(&player["xp"])),
+                ("cs", cs),
+                ("level", number(&player["level"])),
+            ] {
+                if let Some(values) = line[key].as_array_mut() {
+                    values.push(json!(value));
+                }
+            }
+        }
+    }
+    Value::Object(players)
+}
+
+/// Readable text from League's descriptions, which mix in their own tags and `@placeholders@`.
+pub fn plain(text: &str) -> String {
+    let mut out = String::new();
+    let mut tag = false;
+    for c in text.chars() {
+        match c {
+            '<' => {
+                tag = true;
+                out.push(' ');
+            }
+            '>' if tag => tag = false,
+            _ if !tag => out.push(c),
+            _ => {}
+        }
+    }
+    let words: Vec<&str> = out
+        .split_whitespace()
+        .filter(|word| !word.contains('@') && !word.contains("{{"))
+        .collect();
+    let mut out = words.join(" ");
+    for mark in [".", ",", ":", ";", ")", "%"] {
+        out = out.replace(&format!(" {mark}"), mark);
+    }
+    out
 }
 
 fn monster(kind: &str, sub: &Value) -> Option<&'static str> {
@@ -246,6 +433,35 @@ fn monster(kind: &str, sub: &Value) -> Option<&'static str> {
 }
 
 /// Names of everything that the window mentions, and where League keeps the pictures.
+pub const CATALOG_FORMAT: i64 = 2;
+
+/// Title, abilities and art of one champion. Paths stay in it for `picture_path`.
+pub fn champion(file: &Value) -> Option<Value> {
+    let ability = |ability: &Value, key: &str| {
+        json!({
+            "key": key,
+            "name": ability["name"],
+            "text": plain(ability["description"].as_str().unwrap_or("")),
+            "icon": ability["abilityIconPath"],
+        })
+    };
+    let mut abilities = vec![ability(&file["passive"], "Passive")];
+    for spell in list(&file["spells"]) {
+        let key = spell["spellKey"].as_str().unwrap_or("").to_uppercase();
+        abilities.push(ability(spell, &key));
+    }
+    let skin = &file["skins"][0];
+    Some(json!({
+        "id": file["id"].as_i64()?,
+        "name": file["name"],
+        "title": file["title"],
+        "roles": file["roles"],
+        "damage": file["tacticalInfo"]["damageType"],
+        "abilities": abilities,
+        "splash": skin["splashPath"],
+    }))
+}
+
 pub fn catalog(
     champions: &Value,
     items: &Value,
@@ -254,22 +470,59 @@ pub fn catalog(
     spells: &Value,
     queues: &Value,
 ) -> Value {
-    let table = |entries: &Value, icon: &str| {
+    let table = |entries: &Value, icon: &str, more: &dyn Fn(&Value, &mut Value)| {
         list(entries)
             .iter()
             .filter_map(|entry| {
                 let id = entry["id"].as_i64()?.to_string();
-                Some((id, json!({"name": entry["name"], "icon": entry[icon]})))
+                let mut line = json!({"name": entry["name"], "icon": entry[icon]});
+                more(entry, &mut line);
+                Some((id, line))
             })
             .collect::<serde_json::Map<_, _>>()
     };
+    let text = |value: &Value| json!(plain(value.as_str().unwrap_or("")));
+    let nothing = |_: &Value, _: &mut Value| {};
+    let trees: Vec<Value> = list(styles)
+        .iter()
+        .map(|style| {
+            let slots: Vec<&Value> = list(&style["slots"])
+                .iter()
+                .map(|slot| &slot["perks"])
+                .collect();
+            json!({"id": style["id"], "slots": slots})
+        })
+        .collect();
     json!({
-        "champion": table(champions, "squarePortraitPath"),
-        "item": table(items, "iconPath"),
-        "rune": table(runes, "iconPath"),
-        "style": table(styles, "iconPath"),
-        "spell": table(spells, "iconPath"),
-        "queue": table(queues, ""),
+        "format": CATALOG_FORMAT,
+        "champion": table(champions, "squarePortraitPath", &|entry, line| {
+            // The running game and Lolalytics use this name.
+            line["alias"] = entry["alias"].clone();
+        }),
+        "item": table(items, "iconPath", &|entry, line| {
+            line["text"] = text(&entry["description"]);
+            line["price"] = json!(number(&entry["priceTotal"]));
+            line["kinds"] = entry["categories"].clone();
+            // Higher numbers are copies for other modes.
+            line["shop"] = json!(
+                entry["inStore"] == true
+                    && entry["displayInItemSets"] != false
+                    && number(&entry["priceTotal"]) > 0
+                    && entry["requiredChampion"].as_str().unwrap_or("").is_empty()
+                    && number(&entry["id"]) < 10_000
+            );
+            line["finished"] = json!(list(&entry["to"]).is_empty());
+        }),
+        "rune": table(runes, "iconPath", &|entry, line| {
+            line["text"] = text(&entry["shortDesc"]);
+            line["counts"] = entry["endOfGameStatDescs"].clone();
+        }),
+        "style": table(styles, "iconPath", &nothing),
+        "spell": table(spells, "iconPath", &|entry, line| {
+            line["text"] = text(&entry["description"]);
+        }),
+        "queue": table(queues, "", &nothing),
+        "trees": trees,
     })
 }
 
@@ -362,12 +615,15 @@ mod tests {
         assert_eq!(detail["teams"][1]["win"], true);
         assert_eq!(detail["teams"][1]["dragons"], 3);
         assert_eq!(detail["teams"][0]["players"][0]["name"], "");
-        assert_eq!(detail["me"]["runes"], json!([8008, 9111]));
+        assert_eq!(detail["me"]["runes"][0]["id"], 8008);
+        assert_eq!(detail["me"]["runes"][1]["counted"], json!([0, 0, 0]));
+        assert_eq!(detail["series"]["2"]["gold"], json!([500, 1500]));
+        assert_eq!(detail["kills"].as_array().unwrap().len(), 1);
         assert_eq!(detail["lead"], json!([0, 600]));
         assert_eq!(
             detail["events"],
-            json!([{"at": 61, "what": "Infernal Drake", "mine": true},
-                   {"at": 70, "what": "Tower", "mine": false}])
+            json!([{"at": 61, "what": "Infernal Drake", "mine": true, "x": 0, "y": 0},
+                   {"at": 70, "what": "Tower", "mine": false, "x": 0, "y": 0}])
         );
     }
 
@@ -376,6 +632,55 @@ mod tests {
         let detail = detail(&sample(), &json!({"errorCode": "x"}), "me").unwrap();
         assert_eq!(detail["lead"], json!([]));
         assert_eq!(detail["events"], json!([]));
+    }
+
+    /// Ten players as League reports them, with the top laners marked as junglers.
+    fn full_game() -> Value {
+        let lanes = [
+            ("JUNGLE", "NONE"),
+            ("JUNGLE", "NONE"),
+            ("MIDDLE", "SOLO"),
+            ("BOTTOM", "CARRY"),
+            ("BOTTOM", "SUPPORT"),
+        ];
+        let mut game = sample();
+        let (mut participants, mut identities) = (Vec::new(), Vec::new());
+        for index in 0..10 {
+            let (lane, role) = lanes[index % 5];
+            let id = index as i64 + 1;
+            let mut one = participant(id, if index < 5 { 100 } else { 200 }, index < 5);
+            one["timeline"] = json!({"lane": lane, "role": role});
+            one["spell2Id"] = json!(if index % 5 == 1 { 11 } else { 14 });
+            participants.push(one);
+            identities.push(json!({"participantId": id, "player": {"puuid": format!("p{id}")}}));
+        }
+        game["participants"] = json!(participants);
+        game["participantIdentities"] = json!(identities);
+        game
+    }
+
+    #[test]
+    fn finds_the_lane_opponent() {
+        let mut game = full_game();
+        let top = matchup(&game, "p1").unwrap();
+        assert_eq!((&top["role"], &top["versus"]), (&json!("TOP"), &json!(26)));
+        assert_eq!(top["team_kills"], 15);
+        assert_eq!(matchup(&game, "p7").unwrap()["role"], "JUNGLE");
+        // Without a jungler on one side, nobody's lane is certain.
+        game["participants"][1]["spell2Id"] = json!(4);
+        let unsure = matchup(&game, "p3").unwrap();
+        assert_eq!(
+            (&unsure["role"], &unsure["versus"]),
+            (&json!(""), &json!(0))
+        );
+        assert_eq!(matchup(&sample(), "me").unwrap()["role"], "");
+    }
+
+    #[test]
+    fn descriptions_become_plain_text() {
+        let text = "Gain <speed>10 Move Speed</speed>.<br><br>Now: +@f1@ <b>50</b> %";
+        assert_eq!(plain(text), "Gain 10 Move Speed. Now: 50%");
+        assert_eq!(plain("1 > 0"), "1 > 0");
     }
 
     #[test]

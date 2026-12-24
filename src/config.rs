@@ -32,6 +32,34 @@ impl Shape {
     }
 }
 
+/// The small panels beside the League client and in the game.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Panel {
+    Runes,
+    Numbers,
+    Timers,
+}
+
+impl Panel {
+    pub const ALL: [Self; 3] = [Self::Runes, Self::Numbers, Self::Timers];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Runes => "runes",
+            Self::Numbers => "numbers",
+            Self::Timers => "timers",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PanelChoice {
+    pub shown: bool,
+    /// Where the user put it, in thousandths of the free space on the screen. That fits any
+    /// resolution. `None` for the usual place.
+    pub place: Option<(i32, i32)>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     pub enabled: bool,
@@ -39,6 +67,8 @@ pub struct Config {
     pub shape: Shape,
     /// Whether to show runes and game statistics for League.
     pub companion: bool,
+    /// In the order of `Panel::ALL`.
+    pub panels: [PanelChoice; 3],
     /// File names of the games that get the overlay.
     pub games: Vec<String>,
 }
@@ -50,6 +80,10 @@ impl Default for Config {
             colour: Colour::Pink,
             shape: Shape::Point,
             companion: false,
+            panels: [PanelChoice {
+                shown: true,
+                place: None,
+            }; 3],
             games: vec![LEAGUE.to_owned()],
         }
     }
@@ -77,6 +111,19 @@ impl Config {
                     }
                 }
                 "companion" => config.companion = value == "true",
+                key if key.starts_with("panel.") => {
+                    if let Some(index) = Panel::ALL.iter().position(|p| p.name() == &key[6..]) {
+                        config.panels[index].shown = value != "false";
+                    }
+                }
+                key if key.starts_with("place.") => {
+                    if let Some(index) = Panel::ALL.iter().position(|p| p.name() == &key[6..]) {
+                        config.panels[index].place = value.split_once(',').and_then(|(x, y)| {
+                            let read = |text: &str| Some(text.parse::<i32>().ok()?.clamp(0, 1000));
+                            Some((read(x)?, read(y)?))
+                        });
+                    }
+                }
                 "game" if !value.is_empty() && !config.has_game(value) => {
                     config.games.push(value.to_owned());
                 }
@@ -94,10 +141,20 @@ impl Config {
             self.shape.name(),
             self.companion
         );
+        for (panel, choice) in Panel::ALL.iter().zip(&self.panels) {
+            text.push_str(&format!("panel.{}={}\n", panel.name(), choice.shown));
+            if let Some((x, y)) = choice.place {
+                text.push_str(&format!("place.{}={x},{y}\n", panel.name()));
+            }
+        }
         for game in &self.games {
             text.push_str(&format!("game={game}\n"));
         }
         text
+    }
+
+    pub fn panel(&self, panel: Panel) -> PanelChoice {
+        self.panels[panel as usize]
     }
 
     pub fn has_game(&self, exe: &str) -> bool {
@@ -124,12 +181,18 @@ mod tests {
 
     #[test]
     fn settings_survive_a_round_trip() {
+        let mut config = Config::default();
+        config.panels[1] = PanelChoice {
+            shown: false,
+            place: Some((0, 1000)),
+        };
         let config = Config {
             enabled: false,
             colour: Colour::Blue,
             shape: Shape::Target,
             companion: true,
             games: vec![LEAGUE.to_owned(), "Döta=2.exe".to_owned()],
+            ..config
         };
         assert_eq!(Config::parse(&config.to_text()), config);
     }
@@ -144,9 +207,13 @@ mod tests {
 
     #[test]
     fn unknown_values_keep_the_defaults() {
-        let config = Config::parse("colour=Mauve\nshape=\nnonsense\nfuture=1\ngame=\n");
+        let config = Config::parse(
+            "colour=Mauve\nshape=\nnonsense\nfuture=1\ngame=\npanel.x=false\nplace.runes=5\nplace.timers=9999,-4\n",
+        );
         assert_eq!(config.colour, Colour::Pink);
         assert_eq!(config.shape, Shape::Point);
+        assert_eq!(config.panel(Panel::Runes), Config::default().panels[0]);
+        assert_eq!(config.panel(Panel::Timers).place, Some((1000, 0)));
         assert!(config.enabled && !config.companion && config.games.is_empty());
     }
 }

@@ -28,6 +28,11 @@ pub const ID_LOLALYTICS: usize = 6;
 pub const ID_OPEN: usize = 7;
 pub const ID_COLOUR: usize = 10;
 pub const ID_SHAPE: usize = 20;
+/// These four are only in the window, not in the menu.
+pub const ID_PANEL: usize = 30;
+pub const ID_MOVE_PANELS: usize = 40;
+pub const ID_PANELS_STAY: usize = 41;
+pub const ID_PANELS_BACK: usize = 42;
 
 fn icon_data(window: HWND) -> NOTIFYICONDATAW {
     NOTIFYICONDATAW {

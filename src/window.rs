@@ -2,7 +2,7 @@
 
 use crate::api::{Api, Reply};
 use crate::companion::Companion;
-use crate::shell;
+use crate::{shell, tray};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -32,8 +32,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     LoadIconW, MB_ICONERROR, MB_OK, MINMAXINFO, MSG, MessageBoxW, PostMessageW, PostQuitMessage,
     RegisterClassW, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_RESTORE, SW_SHOW, SWP_NOACTIVATE,
     SWP_NOZORDER, SetForegroundWindow, SetWindowPos, ShowWindow, TranslateMessage, WM_ACTIVATE,
-    WM_APP, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_GETMINMAXINFO, WM_SETFOCUS, WM_SIZE, WNDCLASSW,
-    WS_OVERLAPPEDWINDOW,
+    WM_APP, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_GETMINMAXINFO, WM_SETFOCUS,
+    WM_SIZE, WNDCLASSW, WS_OVERLAPPEDWINDOW,
 };
 use windows_sys::w;
 
@@ -151,7 +151,7 @@ fn create_window() -> HWND {
             hIcon: LoadIconW(instance, 1 as _),
             hCursor: LoadCursorW(null_mut(), IDC_ARROW),
             // The page's own background, so nothing flashes white.
-            hbrBackground: CreateSolidBrush(0x00_12_0d_0b),
+            hbrBackground: CreateSolidBrush(0x00_10_08_0b),
             lpszClassName: w!("PinkpointWindow"),
             ..Default::default()
         });
@@ -241,8 +241,8 @@ fn start(window: HWND, api: Arc<Api>) -> webview2_com::Result<()> {
             controller.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR {
                 A: 255,
                 R: 0x0b,
-                G: 0x0d,
-                B: 0x12,
+                G: 0x08,
+                B: 0x10,
             })?;
         }
 
@@ -413,9 +413,14 @@ fn deliver() {
         } else {
             (404, "Not Found")
         };
+        let kept = if reply.keep {
+            "private, max-age=86400"
+        } else {
+            "no-store"
+        };
         let headers = format!(
             "Content-Type: {}\r\nContent-Security-Policy: {POLICY}\r\n\
-             X-Content-Type-Options: nosniff\r\nCache-Control: no-store",
+             X-Content-Type-Options: nosniff\r\nCache-Control: {kept}",
             reply.kind
         );
         let (reason, headers) = (
@@ -507,6 +512,9 @@ unsafe extern "system" fn window_proc(
         },
         WM_DESTROY => {
             OPEN.store(0, Ordering::SeqCst);
+            // Otherwise the panels could stay on the screen without a way to finish.
+            // SAFETY: posts a plain number to our own main window.
+            unsafe { PostMessageW(OWNER.get(), WM_COMMAND, tray::ID_PANELS_STAY, 0) };
             if let Some(host) = HOST.take() {
                 // SAFETY: a plain call. The page and its processes end here.
                 let _ = unsafe { host.controller.Close() };

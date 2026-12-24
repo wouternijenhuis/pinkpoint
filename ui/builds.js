@@ -1,0 +1,154 @@
+// Runes and item sets: read, change and save in League. Saving only happens after a click.
+
+import { app, main, h, api, picture, name, championName, champions, ROLES, tabs, select, panel, useSetup, tell, empty, thousands } from "./core.js";
+
+let part = "runes";
+let champion = 0;
+let role = "TOP";
+let page = null;
+let pages = [];
+let look = null;
+
+let sets = null;
+let set = null;
+let block = 0;
+let search = "";
+
+const pickChampion = (change) => select("for", "Champion", [["0", "Choose a champion"], ...champions().map((one) => [one.id, one.name])], champion, (value) => { champion = Number(value); change(); });
+
+export async function draw() {
+  if (!Object.keys(app.catalog).length) return void main.replaceChildren(empty("Runes & items", "Open League once with the companion on, so Pinkpoint knows the names."));
+  if (!champion) champion = app.me?.matches?.[0]?.champion || 0;
+  render();
+  if (part === "runes" && !page) await findRunes();
+  if (part === "items") await findSets();
+}
+
+const here = () => location.hash.slice(1) === "builds";
+
+function render() {
+  if (!here()) return;
+  const kept = document.activeElement?.id;
+  const scroll = main.scrollTop;
+  const shop = main.querySelector(".shop")?.scrollTop;
+  main.replaceChildren(h("div", { className: "page plain" }, h("h1", null, "Runes & items"),
+    tabs("builds", [["runes", "Runes"], ["items", "Item sets"]], part, (value) => { part = value; draw(); }), part === "runes" ? runes() : items()));
+  main.scrollTop = scroll;
+  if (shop) main.querySelector(".shop")?.scrollTo(0, shop);
+  if (kept) document.getElementById(kept)?.focus({ preventScroll: true });
+}
+
+/* Runes */
+
+async function findRunes() {
+  if (!champion) return;
+  const mine = `${champion}/${role}`;
+  const answer = await api(`runes/${mine}`);
+  if (mine !== `${champion}/${role}`) return;
+  pages = answer || [];
+  if (pages[0]) use(pages[0]);
+  else render();
+}
+
+function use(from) {
+  page = { primary: from.primary, secondary: from.secondary, runes: [...from.runes], spells: from.spells || [] };
+  render();
+}
+
+const tree = (id) => app.catalog.trees?.find((one) => one.id === id);
+
+/** Two runes from the second tree, each from another row. The oldest choice makes room. */
+function pickSecond(rune) {
+  const rows = tree(page.secondary).slots.slice(1, 4);
+  const row = rows.findIndex((ids) => ids.includes(rune));
+  const old = [page.runes[4], page.runes[5]].filter((one) => one && one !== rune);
+  const same = old.filter((one) => rows[row].includes(one));
+  const others = old.filter((one) => !same.includes(one));
+  const next = [...(same.length ? others : others.slice(-1)), rune];
+  page.runes[4] = next[0] || 0;
+  page.runes[5] = next[1] || 0;
+}
+
+function runes() {
+  const change = () => { page = null; render(); findRunes(); };
+  const top = h("div", { className: "row" }, pickChampion(change), select("lane", "Role", [...Object.entries(ROLES), ["ARAM", "ARAM"]], role, (value) => { role = value; change(); }),
+    pages.map((one, index) => h("button", { id: `page-${index}`, className: "button", onclick: () => use(one) }, one.title)));
+  if (!page) return h("div", { className: "stack" }, top, h("p", { className: "quiet" }, app.me?.state === "on" ? "Choose a champion to start from Riot's advice." : "Open League to load rune pages."));
+  const all = app.catalog.trees || [];
+  const first = tree(page.primary);
+  const second = tree(page.secondary);
+  const button = (rune, on, click, key) => h("button", { id: `${key}-${rune}`, "aria-pressed": String(on), "aria-label": name("rune", rune), onfocus: () => tellRune(rune), onmouseenter: () => tellRune(rune), onclick: () => { click(); render(); } }, picture("rune", rune, "rune"));
+  const styles = (current, other, set, key) => h("div", { className: "slot" }, all.filter((one) => one.id !== other).map((one) => h("button", { id: `${key}-${one.id}`, "aria-pressed": String(one.id === current), "aria-label": name("style", one.id), title: name("style", one.id), onclick: () => { set(one.id); render(); } }, picture("style", one.id, "rune"))));
+  const ready = page.runes.length === 9 && page.runes.every(Boolean) && champion > 0;
+  const text = h("div", { id: "rune-text", className: "stack" });
+  const save = () => useSetup(champion, { ...page, title: name("rune", page.runes[0]), keystone: name("rune", page.runes[0]) });
+  const place = h("div", { className: "stack" }, top, h("div", { className: "editor" }, h("div", { className: "trees" },
+    h("section", null, h("h2", null, name("style", page.primary)), styles(page.primary, null, (id) => { page.primary = id; page.runes.splice(0, 4, 0, 0, 0, 0); if (page.secondary === id) { page.secondary = all.find((one) => one.id !== id).id; page.runes.splice(4, 2, 0, 0); } }, "first"),
+      first.slots.slice(0, 4).map((ids, row) => h("div", { className: "slot", role: "group", "aria-label": row ? `Row ${row}` : "Keystone" }, ids.map((rune) => button(rune, page.runes[row] === rune, () => { page.runes[row] = rune; }, "a"))))),
+    h("section", null, h("h2", null, name("style", page.secondary)), styles(page.secondary, page.primary, (id) => { page.secondary = id; page.runes.splice(4, 2, 0, 0); }, "second"),
+      second.slots.slice(1, 4).map((ids, row) => h("div", { className: "slot", role: "group", "aria-label": `Row ${row + 1}` }, ids.map((rune) => button(rune, page.runes.slice(4, 6).includes(rune), () => pickSecond(rune), "b")))),
+      h("h2", null, "Shards"), first.slots.slice(4, 7).map((ids, row) => h("div", { className: "slot", role: "group", "aria-label": `Shard ${row + 1}` }, ids.map((rune) => button(rune, page.runes[6 + row] === rune, () => { page.runes[6 + row] = rune; }, `c${row}`))))),
+  ), h("div", { className: "stack side" }, h("div", { className: "panel" }, text), h("button", { id: "save-runes", className: "button main large", disabled: !ready, onclick: save }, "Save in League"),
+    h("p", { className: "quiet small" }, ready ? `Becomes your page "${championName(champion)} - ${name("rune", page.runes[0])}". It replaces only the page that Pinkpoint made earlier.` : champion ? "Choose a rune in every row first. The second tree needs two." : "Choose a champion first."))));
+  const tellRune = (rune) => { look = rune; text.replaceChildren(h("div", { className: "row tight" }, picture("rune", rune, "rune key"), h("h2", null, name("rune", rune))), h("p", null, app.catalog.rune?.[rune]?.text || "")); };
+  tellRune(look || page.runes[0] || first.slots[0][0]);
+  return place;
+}
+
+/* Item sets */
+
+async function findSets() {
+  const answer = await api("itemsets");
+  if (answer) sets = answer;
+  if (part === "items") render();
+}
+
+const blank = () => ({ title: `${championName(champion)} set`, champion, blocks: [{ name: "Start", items: [] }, { name: "Core", items: [] }, { name: "Later", items: [] }] });
+
+/** Opens the editor with the most played items of the statistics. */
+export function startSet(id, all) {
+  champion = id;
+  set = { title: `${championName(id)} most played`, champion: id, blocks: [
+    { name: "Start", items: all.start?.[0]?.ids || [] }, { name: "Boots", items: (all.boots || []).flatMap((one) => one.ids) },
+    { name: "First three", items: all.core?.[0]?.ids || [] }, { name: "Later", items: (all.late || []).flatMap((one) => one.ids) }] };
+  part = "items";
+  location.hash = "#builds";
+}
+
+function items() {
+  if (set) return editor();
+  if (!sets) return h("p", { className: "quiet" }, app.me?.state === "on" ? "Loading your item sets…" : "Open League to see and change your item sets.");
+  const open = (one) => { set = { uid: one.uid, title: one.title, champion: one.champions[0] || champion, blocks: one.blocks.map((block) => ({ name: block.name, items: [...block.items] })) }; champion = set.champion; block = 0; render(); };
+  return h("div", { className: "stack" }, h("div", { className: "row" }, h("button", { id: "new-set", className: "button main", onclick: () => { if (!champion) champion = champions()[0].id; set = blank(); block = 0; render(); } }, "New item set")),
+    sets.length ? h("div", { className: "abilities" }, sets.map((one) => h("section", { className: "panel" }, h("div", { className: "row tight" }, one.champions[0] > 0 && picture("champion", one.champions[0], "face middle"), h("h2", { className: "grow cut" }, one.title),
+      one.ours ? h("button", { className: "button", "aria-label": `Change ${one.title}`, onclick: () => open(one) }, "Change") : h("span", { className: "quiet small" }, "Made in League")),
+    one.blocks.map((block) => h("div", null, h("p", { className: "quiet small" }, block.name), h("div", { className: "items wrap" }, block.items.map((id) => picture("item", id, "item", true)))))))) : h("p", { className: "quiet" }, "No item sets yet. A set shows up in the shop of the game."),
+    h("p", { className: "quiet small" }, "Pinkpoint changes only sets that it made. Your own sets stay as they are."));
+}
+
+function editor() {
+  const wanted = search.toLowerCase();
+  const shop = Object.entries(app.catalog.item || {}).filter(([, one]) => one.shop && one.name.toLowerCase().includes(wanted)).sort((a, b) => a[1].price - b[1].price);
+  const full = set.title.trim() && set.blocks.some((one) => one.items.length);
+  const send = async (path, body, done) => {
+    tell("Saving in League…", true);
+    const answer = await api(path, body);
+    if (!answer) return tell("League did not save this. Nothing changed");
+    sets = answer.sets;
+    set = null;
+    tell(answer.saved ? done : "League changed the set while saving. Check it in the list");
+    render();
+  };
+  return h("div", { className: "editor" }, h("div", { className: "stack" },
+    h("div", { className: "row" }, h("input", { type: "text", id: "title", "aria-label": "Name of the set", value: set.title, maxlength: 75, oninput: (event) => { set.title = event.target.value; } }), pickChampion(() => { set.champion = champion; render(); })),
+    set.blocks.map((one, index) => h("section", { className: `block ${index === block ? "current" : ""}` }, h("div", { className: "row apart" },
+      h("label", { className: "tick" }, h("input", { type: "radio", name: "block", id: `block-${index}`, checked: index === block, onchange: () => { block = index; render(); } }), h("span", { className: "hidden" }, `Add items to ${one.name}`), h("input", { type: "text", id: `name-${index}`, "aria-label": "Name of the group", value: one.name, oninput: (event) => { one.name = event.target.value; } })),
+      h("button", { className: "link", "aria-label": `Remove group ${one.name}`, onclick: () => { set.blocks.splice(index, 1); block = Math.max(0, Math.min(block, set.blocks.length - 1)); render(); } }, "Remove")),
+    h("div", { className: "items wrap" }, one.items.length ? one.items.map((id, at) => h("button", { id: `have-${index}-${at}`, title: `Remove ${name("item", id)}`, "aria-label": `Remove ${name("item", id)}`, onclick: () => { one.items.splice(at, 1); render(); } }, picture("item", id, "item"))) : h("p", { className: "quiet small" }, "Empty. Choose this group, then click items in the shop.")))),
+    h("div", { className: "row" }, h("button", { id: "add-block", className: "button", onclick: () => { set.blocks.push({ name: "More", items: [] }); block = set.blocks.length - 1; render(); } }, "Add group")),
+    h("div", { className: "row" }, h("button", { id: "save-set", className: "button main large", disabled: !full, onclick: () => send("itemsets", set, "Saved. The set is in the shop of your next game") }, "Save in League"),
+      h("button", { className: "button large", onclick: () => { set = null; if (!sets) findSets(); render(); } }, "Cancel"),
+      set.uid && h("button", { className: "button large", onclick: (event) => { if (event.target.dataset.sure) send("itemsets/remove", { uid: set.uid }, "The set is gone"); else { event.target.dataset.sure = 1; event.target.textContent = "Click again to delete"; } } }, "Delete set"))),
+  h("div", { className: "panel side" }, h("h2", null, "Shop"), h("input", { type: "search", id: "find-item", placeholder: "Find an item", "aria-label": "Find an item", value: search, oninput: (event) => { search = event.target.value; render(); } }),
+    shop.length ? h("div", { className: "shop" }, shop.map(([id, one]) => h("button", { id: `shop-${id}`, title: `${one.name}, ${thousands(one.price)} gold\n${one.text}`, "aria-label": `Add ${one.name}, ${one.price} gold`, disabled: !set.blocks.length, onclick: () => { set.blocks[block].items.push(Number(id)); render(); } }, picture("item", id, "item")))) : h("p", { className: "quiet" }, "No item with this name.")));
+}

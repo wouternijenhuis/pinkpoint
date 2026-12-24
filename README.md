@@ -7,7 +7,7 @@ A tiny Windows app that makes your mouse cursor big and pink in games, so you st
 Left: over the ground, over an enemy, attack-move, and when you cannot attack. Right: the same while you target champions only.
 
 - One small exe. No installer, no login, no ads, no admin rights. It never goes online itself.
-- An optional [League companion](#league-companion) with your matches, ranks and runes.
+- An optional [League companion](#league-companion) with your matches, champion select, live game, runes and item sets.
 - Every cursor is 64x64.
 - It sleeps until you need it.
 
@@ -44,18 +44,26 @@ Windows can scale cursors itself. They are exactly 64 pixels at the default mous
 
 Off by default. Click the pink icon and choose **Turn on League companion**. It uses the account that is open in the League client, so there is no login.
 
-- **Matches:** your ranks and match history by day. Select a match for the gold difference, dragons, Barons and towers, your runes by name, and all ten players. Click a player to see their recent matches, as far as League shows them.
-- **Champions:** win rate, KDA, CS and damage per champion.
+- **Now** follows you. At home it shows your rank, tonight's matches, your LP over time and your champions. In a lobby it shows the group, with large buttons for the ready check. After that come champion select, the running game and the match that just ended.
+- **Champion select:** both teams, bans and the timer, with the rune pages that Riot recommends. One button saves runes and summoner spells in League. Pinkpoint names its page, for example "Malphite - Arcane Comet", and replaces only that page the next time. It leaves your other pages alone, and its own page too once you rename it.
+- **In game:** your CS per minute beside your own average, KDA, gold, vision, skills and the scoreboard. Three small panels can show runes, your numbers, and when Dragon and Baron come back. The timers count from the kills that the game announces, on normal Summoner's Rift only. You can move each panel or switch it off, and in a game the mouse goes straight through.
+- **Matches:** gold, experience, CS, kills and objectives on one timeline with a map, all ten players, their damage and their runes. Click a player to see their recent matches, as far as League shows them.
+- **Champions:** your results over time, lane opponents, items, runes and all abilities.
+- **Runes & items:** make a rune page or an item set and save it in League. Pinkpoint changes only the sets that it made.
+- **Tier list, builds and counters:** only after you collect your own statistics, see below.
+- **Lolalytics:** while you have a champion, a button opens its page in your browser, with your lane opponent once the game has started.
 
-- **Champion select:** a panel beside the League client, and the **Live** page, show the rune pages that Riot recommends for your champion and role. Click one to use it. Pinkpoint saves it with a name such as "Malphite - Arcane Comet" and replaces that page the next time. It leaves your other pages alone, and its own page too once you rename it. If you have no room for a new page, nothing changes.
-- **In game:** a small panel shows your CS, KDA and gold, and when Dragon and Baron come back. The timers count from the kills that the game announces, on normal Summoner's Rift only. The mouse goes straight through the panel.
-- **Lolalytics:** while you have a champion, the menu and the **Live** page can open its page in your browser, with your lane opponent once the game has started.
+Pinkpoint changes something in League only when you click. It never accepts a match, picks a champion or shows names that League hides.
 
-League only gives the last 20 matches. Pinkpoint keeps the ones it has seen in `%LOCALAPPDATA%\Pinkpoint`, so the list grows and you can read it while League is closed. LP per match appears for games that end while Pinkpoint runs.
+League only gives the last 20 matches. Pinkpoint keeps the ones it has seen in `%LOCALAPPDATA%\Pinkpoint`, so the list grows and you can read it while League is closed. LP per match, your LP over time, and the order of your items and skills exist only for games played while Pinkpoint runs.
 
 The window uses Microsoft Edge WebView2, which is part of Windows 11. Its page loads nothing from the internet. WebView2 itself is a Microsoft component with its own updates.
 
-It asks League itself, through the two services that the client and the game run on your own computer. Riot does not officially support other apps using the client's service, so a League update can break the rune panel.
+It asks League itself, through the two services that the client and the game run on your own computer. Riot does not officially support other apps using the client's service, so a League update can break the companion.
+
+### Your own statistics
+
+League has no win rates for everybody. The separate program in [`stats/`](stats/README.md) counts them from ranked matches with your own Riot key. It is for your own use, runs only when you start it, and is not in the download. Pinkpoint reads the result from your PC. Expect a few days of counting before rare champions mean something.
 
 ## Build
 
@@ -73,4 +81,6 @@ The artwork is in `assets/` as grey SVG files, and the app adds the colour. Afte
 
 ## Licence
 
-[MIT](LICENSE), artwork included. The cursors were drawn for this project. Pinkpoint is not connected to Riot Games or YoloMouse.
+[MIT](LICENSE), artwork included. The cursors were drawn for this project. Pinkpoint is not connected to YoloMouse.
+
+Pinkpoint isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games, and all associated properties are trademarks or registered trademarks of Riot Games, Inc.

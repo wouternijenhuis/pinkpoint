@@ -2,14 +2,14 @@
 
 use crate::http::Http;
 use crate::shell;
-use pinkpoint::league;
+use pinkpoint::league::{self, RunePage};
 use pinkpoint::profile;
 use pinkpoint::store::Store;
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{env, fs};
 
 const LIVE_PORT: u16 = 2999;
@@ -28,6 +28,8 @@ pub struct Lcu {
     found: Mutex<Option<(Instant, Option<Client>)>>,
     /// Held while a file about an account is read and written again.
     files: Mutex<()>,
+    /// Held while something is saved in League, so two clicks never make two pages.
+    pub saving: Mutex<()>,
 }
 
 impl Lcu {
@@ -37,6 +39,7 @@ impl Lcu {
             enabled: AtomicBool::new(enabled),
             found: Mutex::new(None),
             files: Mutex::new(()),
+            saving: Mutex::new(()),
         }
     }
 
@@ -96,6 +99,14 @@ impl Lcu {
         self.get("/lol-summoner/v1/current-summoner")
     }
 
+    /// Riot's own recommendations. `position` is `NONE` in modes without roles.
+    pub fn rune_pages(&self, champion: i64, position: &str, map: i64) -> Option<Vec<RunePage>> {
+        let recommended = self.get(&format!(
+            "/lol-perks/v1/recommended-pages/champion/{champion}/position/{position}/map/{map}"
+        ))?;
+        Some(league::rune_pages(&recommended))
+    }
+
     /// Reads or changes what is stored about an account.
     pub fn with_store<T>(&self, puuid: &str, action: impl FnOnce(&mut Store) -> T) -> Option<T> {
         let _held = self.files.lock().unwrap_or_else(PoisonError::into_inner);
@@ -126,16 +137,28 @@ impl Lcu {
         let mut shown = profile::person(&account, &ranks);
         // Without an answer, the stored matches are still there.
         let recent = self.recent_matches(puuid).unwrap_or_default();
-        let matches = self.with_store(puuid, |store| {
+        let unknown = self.with_store(puuid, |store| {
             store.add_matches(recent);
             store.set_profile(shown.clone());
-            store.matches()
+            store.add_ranks(now(), &shown["ranks"]);
+            store.without_matchup()
         })?;
+        // A few at a time, so the page never waits long.
+        for id in unknown.into_iter().take(5) {
+            let game = self.get(&format!("/lol-match-history/v1/games/{id}"));
+            let Some(found) = game.and_then(|game| profile::matchup(&game, puuid)) else {
+                continue;
+            };
+            self.with_store(puuid, |store| store.add_matchup(id, found));
+        }
+        let (matches, history) =
+            self.with_store(puuid, |store| (store.matches(), store.history()))?;
         let last = last_account()?;
         if fs::read_to_string(&last).ok().as_deref() != Some(puuid) {
             let _ = fs::write(last, puuid);
         }
         shown["matches"] = Value::Array(matches);
+        shown["history"] = history;
         Some(shown)
     }
 
@@ -145,9 +168,17 @@ impl Lcu {
         self.with_store(&puuid, |store| {
             let mut shown = store.profile()?;
             shown["matches"] = Value::Array(store.matches());
+            shown["history"] = store.history();
             Some(shown)
         })?
     }
+}
+
+/// Milliseconds since 1970, like League's own times.
+pub fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |time| time.as_millis() as i64)
 }
 
 /// Holds the number of the account that was open most recently.

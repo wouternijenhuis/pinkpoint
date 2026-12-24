@@ -24,6 +24,9 @@ const IMAGES: [(&str, &str, f32); 12] = [
     ("resize_nesw", "resize", 135.0),
 ];
 
+/// Drawn in one colour in the in-game panels, so only their alpha is kept.
+const ICONS: [&str; 5] = ["minion", "fight", "gold", "dragon", "baron"];
+
 fn render(file: &str, size: u32, degrees: f32) -> tiny_skia::Pixmap {
     let svg = fs::read(format!("assets/{file}.svg")).unwrap();
     let tree = usvg::Tree::from_data(&svg, &usvg::Options::default(), &usvg::Resolvers::default())
@@ -85,6 +88,15 @@ fn main() {
             })
             .collect();
         fs::write(out.join(format!("{name}.bin")), pixels).unwrap();
+    }
+
+    for name in ICONS {
+        let alpha: Vec<u8> = render(&format!("icons/{name}"), SIZE, 0.0)
+            .pixels()
+            .iter()
+            .map(|pixel| pixel.alpha())
+            .collect();
+        fs::write(out.join(format!("icon_{name}.bin")), alpha).unwrap();
     }
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {

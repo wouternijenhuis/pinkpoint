@@ -2,10 +2,10 @@
 
 use crate::companion::{Companion, View, WM_COMPANION};
 use crate::overlay::Overlay;
-use crate::panel::{self, Place, Row, WM_PANEL};
+use crate::panel::{self, Content, Icon, Row, WM_PANEL, WM_PLACED};
 use crate::{shell, system, tray, window};
 use pinkpoint::art::Colour;
-use pinkpoint::config::{Config, LEAGUE, Shape};
+use pinkpoint::config::{Config, LEAGUE, Panel, PanelChoice, Shape};
 use std::cell::RefCell;
 use std::ptr::{null, null_mut};
 use std::sync::Arc;
@@ -60,8 +60,8 @@ impl App {
                 .is_some_and(|app| self.config.has_game(app))
     }
 
-    /// The panel belongs to League and is only there while League is in front.
-    fn panel(&self) -> (Vec<Row>, Place) {
+    /// The panels belong to League and are only there while League is in front.
+    fn panels(&self) -> Vec<Content> {
         let in_front = |exe: &str| {
             self.in_front
                 && self
@@ -69,39 +69,91 @@ impl App {
                     .as_ref()
                     .is_some_and(|app| app.eq_ignore_ascii_case(exe))
         };
-        match &self.view {
-            View::Runes {
-                champion,
-                pages,
-                note,
-                ..
-            } if in_front(LEAGUE_CLIENT) => {
+        let rows = |panel: Panel| match (&self.view, panel) {
+            (
+                View::Draft {
+                    champion,
+                    pages,
+                    note,
+                    ..
+                },
+                Panel::Runes,
+            ) if in_front(LEAGUE_CLIENT) => {
+                if pages.is_empty() {
+                    return vec![
+                        Row::Title("Companion is on".into()),
+                        Row::Text("Pick a champion to see runes".into()),
+                    ];
+                }
                 let mut rows = vec![Row::Title(format!("Riot's runes for {champion}"))];
                 rows.extend(
                     pages
                         .iter()
                         .map(|page| Row::Button(page.title.clone(), page.detail.clone())),
                 );
-                rows.push(Row::Text(
-                    note.clone()
-                        .unwrap_or_else(|| "Click a page to use it".into()),
-                ));
-                (rows, Place::Beside)
+                let hint = "Click a page to use it with its spells";
+                rows.push(Row::Text(note.clone().unwrap_or_else(|| hint.into())));
+                rows
             }
-            View::Waiting(text) if in_front(LEAGUE_CLIENT) => (
-                vec![
-                    Row::Title("Companion is on".into()),
-                    Row::Text((*text).into()),
-                ],
-                Place::Beside,
-            ),
-            View::Game(game) if in_front(LEAGUE) => (
-                game.lines.iter().cloned().map(Row::Text).collect(),
-                Place::Inside,
-            ),
-            _ => (Vec::new(), Place::Inside),
-        }
+            (View::Waiting { text, .. }, Panel::Runes) if in_front(LEAGUE_CLIENT) => vec![
+                Row::Title("Companion is on".into()),
+                Row::Text((*text).into()),
+            ],
+            (View::Game(game), Panel::Numbers) if in_front(LEAGUE) => {
+                lines(&[Icon::Minion, Icon::Fight, Icon::Gold], &game.lines)
+            }
+            (View::Game(game), Panel::Timers) if in_front(LEAGUE) => {
+                lines(&[Icon::Dragon, Icon::Baron], &game.timers)
+            }
+            _ => Vec::new(),
+        };
+        self.contents(rows)
     }
+
+    /// Examples, for while the user drags the panels to a new place.
+    fn example_panels(&self) -> Vec<Content> {
+        self.contents(|panel| match panel {
+            Panel::Runes => vec![
+                Row::Title("Runes".into()),
+                Row::Text("Beside League in champion select".into()),
+                Row::Text("Drag to move".into()),
+            ],
+            Panel::Numbers => {
+                let example = ["CS 184  (7.2/min)", "KDA 3/1/5", "Gold 1250"].map(String::from);
+                lines(&[Icon::Minion, Icon::Fight, Icon::Gold], &example)
+            }
+            Panel::Timers => {
+                let example = ["Dragon 4:32", "Baron 12:05"].map(String::from);
+                lines(&[Icon::Dragon, Icon::Baron], &example)
+            }
+        })
+    }
+
+    fn contents(&self, rows: impl Fn(Panel) -> Vec<Row>) -> Vec<Content> {
+        Panel::ALL
+            .into_iter()
+            .map(|panel| {
+                let choice = self.config.panel(panel);
+                Content {
+                    panel,
+                    rows: if choice.shown {
+                        rows(panel)
+                    } else {
+                        Vec::new()
+                    },
+                    place: choice.place,
+                }
+            })
+            .collect()
+    }
+}
+
+fn lines(icons: &[Icon], texts: &[String]) -> Vec<Row> {
+    icons
+        .iter()
+        .zip(texts)
+        .map(|(&icon, text)| Row::Line(icon, text.clone()))
+        .collect()
 }
 
 thread_local! {
@@ -272,18 +324,26 @@ fn foreground_changed() {
     if changed == Some(true) {
         apply_system_cursors();
     }
-    update_panel();
+    update_panels();
 }
 
-fn update_panel() {
-    if let Some(((rows, place), front_window)) = with_app(|app| (app.panel(), app.front_window)) {
-        panel::show(rows, front_window, place);
+fn update_panels() {
+    if let Some((contents, front_window)) = with_app(|app| (app.panels(), app.front_window)) {
+        panel::show(contents, front_window);
+    }
+}
+
+fn move_panels() {
+    // SAFETY: takes no parameters.
+    let front_window = unsafe { GetForegroundWindow() };
+    if let Some(contents) = with_app(|app| app.example_panels()) {
+        panel::start_moving(contents, front_window);
     }
 }
 
 fn save_runes(button: usize) {
     with_app(|app| {
-        if let (View::Runes { id, pages, .. }, Some(companion)) = (&app.view, &app.companion)
+        if let (View::Draft { id, pages, .. }, Some(companion)) = (&app.view, &app.companion)
             && let Some(page) = pages.get(button)
         {
             companion.save_runes(*id, page.clone());
@@ -351,7 +411,7 @@ fn command(window: HWND, id: usize) {
                 }
                 app.view = View::Nothing;
             });
-            update_panel();
+            update_panels();
             if with_app(|app| app.config.companion) == Some(true) {
                 tray::notify(
                     window,
@@ -367,6 +427,20 @@ fn command(window: HWND, id: usize) {
                 shell::open_url(&url);
             }
         }
+        tray::ID_MOVE_PANELS => move_panels(),
+        tray::ID_PANELS_STAY => {
+            if panel::stop_moving() {
+                update_panels();
+            }
+        }
+        tray::ID_PANELS_BACK => {
+            change_config(|config| config.panels.iter_mut().for_each(|one| one.place = None));
+            if panel::stop_moving() {
+                move_panels();
+            } else {
+                update_panels();
+            }
+        }
         // SAFETY: `window` is our own.
         tray::ID_EXIT => unsafe {
             DestroyWindow(window);
@@ -374,7 +448,18 @@ fn command(window: HWND, id: usize) {
         _ => {
             let colour = Colour::ALL.get(id.wrapping_sub(tray::ID_COLOUR));
             let shape = Shape::ALL.get(id.wrapping_sub(tray::ID_SHAPE));
-            if let Some(&colour) = colour {
+            let panel = id.wrapping_sub(tray::ID_PANEL);
+            if panel < Panel::ALL.len() {
+                change_config(|config| {
+                    let PanelChoice { shown, .. } = &mut config.panels[panel];
+                    *shown = !*shown;
+                });
+                if panel::stop_moving() {
+                    move_panels();
+                } else {
+                    update_panels();
+                }
+            } else if let Some(&colour) = colour {
                 change_config(|config| config.colour = colour);
             } else if let Some(&shape) = shape {
                 change_config(|config| config.shape = shape);
@@ -411,9 +496,13 @@ unsafe extern "system" fn window_proc(
                     app.view = companion.view();
                 }
             });
-            update_panel();
+            update_panels();
         }
         WM_PANEL => save_runes(wparam),
+        WM_PLACED => change_config(|config| {
+            let place = ((lparam & 0xffff) as i32, (lparam >> 16 & 0xffff) as i32);
+            config.panels[wparam].place = Some(place);
+        }),
         // The hook skips our own windows, and the panel must not cover this one.
         window::WM_IN_FRONT => foreground_changed(),
         WM_COMMAND => command(window, wparam & 0xffff),
