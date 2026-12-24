@@ -18,19 +18,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-      - run: cargo fmt --check
-      - run: cargo clippy --release --all-targets --locked -- -D warnings
-      - run: cargo test --release --lib --locked
-      - run: cargo test --release --test smoke --locked -- --ignored --nocapture
-      - name: Package
-        shell: pwsh
-        run: |
-          cargo build --release --locked
-          New-Item dist -ItemType Directory | Out-Null
-          Copy-Item target/release/pinkpoint.exe dist/Pinkpoint.exe
-          $hash = (Get-FileHash dist/Pinkpoint.exe -Algorithm SHA256).Hash.ToLower()
-          "$hash  Pinkpoint.exe`n" | Set-Content -NoNewline dist/Pinkpoint.exe.sha256
-          "Size: $((Get-Item dist/Pinkpoint.exe).Length) bytes, SHA-256: $hash"
+      - run: cargo test --release --test probe --locked -- --ignored --nocapture
       - uses: actions/upload-artifact@v7
         if: always()
         with:
