@@ -1,6 +1,8 @@
 #![windows_subsystem = "windows"]
 
 #[cfg(windows)]
+mod api;
+#[cfg(windows)]
 mod app;
 #[cfg(windows)]
 mod companion;
@@ -8,6 +10,8 @@ mod companion;
 mod gdi;
 #[cfg(windows)]
 mod http;
+#[cfg(windows)]
+mod lcu;
 #[cfg(windows)]
 mod overlay;
 #[cfg(windows)]
@@ -18,6 +22,8 @@ mod shell;
 mod system;
 #[cfg(windows)]
 mod tray;
+#[cfg(windows)]
+mod window;
 
 #[cfg(windows)]
 fn main() {

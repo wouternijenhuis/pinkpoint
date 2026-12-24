@@ -111,6 +111,11 @@ pub fn refresh_start_entry() {
     }
 }
 
+/// Where larger files go: matches, pictures and the window's own storage.
+pub fn data_folder() -> Option<PathBuf> {
+    Some(PathBuf::from(env::var_os("LOCALAPPDATA")?).join("Pinkpoint"))
+}
+
 fn config_path() -> Option<PathBuf> {
     Some(PathBuf::from(env::var_os("APPDATA")?).join("Pinkpoint\\config.txt"))
 }

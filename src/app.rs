@@ -3,11 +3,12 @@
 use crate::companion::{Companion, View, WM_COMPANION};
 use crate::overlay::Overlay;
 use crate::panel::{self, Place, Row, WM_PANEL};
-use crate::{shell, system, tray};
+use crate::{shell, system, tray, window};
 use pinkpoint::art::Colour;
 use pinkpoint::config::{Config, LEAGUE, Shape};
 use std::cell::RefCell;
 use std::ptr::{null, null_mut};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
@@ -43,7 +44,7 @@ struct App {
     /// The window that `last_app` and `in_front` were worked out from.
     front_window: HWND,
     /// `None` until the main window exists.
-    companion: Option<Companion>,
+    companion: Option<Arc<Companion>>,
     /// What the panel shows, so that a click means what the user saw.
     view: View,
 }
@@ -81,7 +82,10 @@ impl App {
                         .iter()
                         .map(|page| Row::Button(page.title.clone(), page.detail.clone())),
                 );
-                rows.push(Row::Text(note.unwrap_or("Click a page to use it").into()));
+                rows.push(Row::Text(
+                    note.clone()
+                        .unwrap_or_else(|| "Click a page to use it".into()),
+                ));
                 (rows, Place::Beside)
             }
             View::Waiting(text) if in_front(LEAGUE_CLIENT) => (
@@ -137,7 +141,7 @@ pub fn run() {
 
     let window = create_window();
     panel::create(window);
-    with_app(|app| app.companion = Some(Companion::new(window, app.config.companion)));
+    with_app(|app| app.companion = Some(Arc::new(Companion::new(window, app.config.companion))));
     tray::add(window);
     shell::refresh_start_entry();
     apply_system_cursors();
@@ -279,10 +283,10 @@ fn update_panel() {
 
 fn save_runes(button: usize) {
     with_app(|app| {
-        if let (View::Runes { pages, .. }, Some(companion)) = (&app.view, &app.companion)
+        if let (View::Runes { id, pages, .. }, Some(companion)) = (&app.view, &app.companion)
             && let Some(page) = pages.get(button)
         {
-            companion.save_runes(page.clone());
+            companion.save_runes(*id, page.clone());
         }
     });
 }
@@ -357,6 +361,7 @@ fn command(window: HWND, id: usize) {
                 );
             }
         }
+        tray::ID_OPEN => open_window(window),
         tray::ID_LOLALYTICS => {
             if let Some(url) = with_app(|app| app.view.url().map(str::to_owned)).flatten() {
                 shell::open_url(&url);
@@ -378,6 +383,12 @@ fn command(window: HWND, id: usize) {
     }
 }
 
+fn open_window(window: HWND) {
+    if let Some(companion) = with_app(|app| app.companion.clone()).flatten() {
+        window::open(companion, window);
+    }
+}
+
 unsafe extern "system" fn window_proc(
     window: HWND,
     message: u32,
@@ -385,7 +396,8 @@ unsafe extern "system" fn window_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match message {
-        tray::WM_TRAY if matches!(lparam as u32, WM_RBUTTONUP | WM_LBUTTONUP) => {
+        tray::WM_TRAY if lparam as u32 == WM_LBUTTONUP => open_window(window),
+        tray::WM_TRAY if lparam as u32 == WM_RBUTTONUP => {
             if let Some((config, last_app, matchup)) = with_app(|app| {
                 let matchup = app.view.url().is_some();
                 (app.config.clone(), app.last_app.clone(), matchup)
@@ -402,6 +414,8 @@ unsafe extern "system" fn window_proc(
             update_panel();
         }
         WM_PANEL => save_runes(wparam),
+        // The hook skips our own windows, and the panel must not cover this one.
+        window::WM_IN_FRONT => foreground_changed(),
         WM_COMMAND => command(window, wparam & 0xffff),
         WM_HOTKEY => command(window, tray::ID_ENABLED),
         // Windows reloads its own cursors after these, so put ours back.

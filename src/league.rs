@@ -2,8 +2,8 @@
 
 use serde_json::{Value, json};
 
-/// The rune page that Pinkpoint may overwrite. It never touches any other page.
-pub const PAGE_NAME: &str = "Pinkpoint";
+/// What the first version called its rune page.
+const OLD_PAGE_NAME: &str = "Pinkpoint";
 
 const SUMMONERS_RIFT: i64 = 11;
 
@@ -66,6 +66,7 @@ pub fn pick(session: &Value) -> Option<Pick> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunePage {
     pub title: String,
+    pub keystone: String,
     /// The smaller runes, to tell two pages with the same keystone apart.
     pub detail: String,
     primary: i64,
@@ -100,12 +101,10 @@ pub fn rune_pages(recommended: &Value) -> Vec<RunePage> {
             .iter()
             .filter_map(|rune| rune["name"].as_str())
             .collect();
+        let keystone = page["keystone"]["name"].as_str()?;
         Some(RunePage {
-            title: format!(
-                "{} + {}",
-                page["keystone"]["name"].as_str()?,
-                style_name(secondary)
-            ),
+            title: format!("{keystone} + {}", style_name(secondary)),
+            keystone: keystone.to_owned(),
             detail: small.join(", "),
             primary: page["primaryPerkStyleId"].as_i64()?,
             secondary,
@@ -117,9 +116,19 @@ pub fn rune_pages(recommended: &Value) -> Vec<RunePage> {
 }
 
 impl RunePage {
-    pub fn to_json(&self) -> String {
+    /// Numbers of the runes and trees, for the window.
+    pub fn describe(&self) -> Value {
         json!({
-            "name": PAGE_NAME,
+            "title": self.title,
+            "primary": self.primary,
+            "secondary": self.secondary,
+            "runes": self.perks,
+        })
+    }
+
+    pub fn to_json(&self, name: &str) -> String {
+        json!({
+            "name": name,
             "primaryStyleId": self.primary,
             "subStyleId": self.secondary,
             "selectedPerkIds": self.perks,
@@ -136,10 +145,17 @@ pub enum SaveTo {
     NoRoom,
 }
 
-pub fn save_target(pages: &Value, inventory: &Value) -> SaveTo {
+/// `made` is the number and name of the page that Pinkpoint saved before. Only that page may be
+/// overwritten. Once the user renames it, it is theirs. Only if nothing was saved yet, a page from
+/// the first version is taken over.
+pub fn save_target(pages: &Value, inventory: &Value, made: Option<(i64, &str)>) -> SaveTo {
     let ours = pages.as_array().and_then(|pages| {
         pages.iter().find(|page| {
-            page["name"] == PAGE_NAME && page["isEditable"] == true && page["isTemporary"] != true
+            let ours = match made {
+                Some((id, name)) => page["id"] == id && page["name"] == name,
+                None => page["name"] == OLD_PAGE_NAME,
+            };
+            ours && page["isEditable"] == true && page["isTemporary"] != true
         })
     });
     if let Some(id) = ours.and_then(|page| page["id"].as_i64()) {
@@ -331,8 +347,8 @@ mod tests {
         let pages = rune_pages(&recommended(9));
         assert_eq!(pages[0].title, "Arcane Comet + Inspiration");
         assert_eq!(pages[0].detail, "Rune 1, Rune 2, Rune 3, Rune 4, Rune 5");
-        let saved: Value = serde_json::from_str(&pages[0].to_json()).unwrap();
-        assert_eq!(saved["name"], PAGE_NAME);
+        let saved: Value = serde_json::from_str(&pages[0].to_json("Lux - Arcane Comet")).unwrap();
+        assert_eq!(saved["name"], "Lux - Arcane Comet");
         assert_eq!(saved["selectedPerkIds"].as_array().unwrap().len(), 9);
         assert!(rune_pages(&recommended(8)).is_empty());
         assert!(rune_pages(&json!({"errorCode": "x"})).is_empty());
@@ -343,17 +359,37 @@ mod tests {
         let page = |name: &str, editable: bool| json!([{"id": 7, "name": name, "isEditable": editable, "isTemporary": false}]);
         let room = json!({"canAddCustomPage": true});
         let full = json!({"canAddCustomPage": false});
+        let made = Some((7, "Lux - Comet"));
+        let ours = page("Lux - Comet", true);
+        assert_eq!(save_target(&ours, &full, made), SaveTo::Replace(7));
+        // The same name on another page, or a page that the user renamed, is not ours.
         assert_eq!(
-            save_target(&page("Pinkpoint", true), &full),
-            SaveTo::Replace(7)
+            save_target(&ours, &room, Some((8, "Lux - Comet"))),
+            SaveTo::NewPage
         );
-        assert_eq!(save_target(&page("Mine", true), &room), SaveTo::NewPage);
-        assert_eq!(save_target(&page("Mine", true), &full), SaveTo::NoRoom);
+        assert_eq!(save_target(&ours, &room, None), SaveTo::NewPage);
         assert_eq!(
-            save_target(&page("Pinkpoint", false), &full),
+            save_target(&page("Mine", true), &full, made),
             SaveTo::NoRoom
         );
-        assert_eq!(save_target(&Value::Null, &Value::Null), SaveTo::NoRoom);
+        // The page of the first version is taken over.
+        assert_eq!(
+            save_target(&page("Pinkpoint", true), &full, None),
+            SaveTo::Replace(7)
+        );
+        // Only the first time. After that, a page with that name belongs to the user.
+        assert_eq!(
+            save_target(&page("Pinkpoint", true), &full, made),
+            SaveTo::NoRoom
+        );
+        assert_eq!(
+            save_target(&page("Pinkpoint", false), &full, None),
+            SaveTo::NoRoom
+        );
+        assert_eq!(
+            save_target(&Value::Null, &Value::Null, made),
+            SaveTo::NoRoom
+        );
     }
 
     #[test]

@@ -1,7 +1,6 @@
 //! HTTPS requests to League's services on this computer. There is no way to reach another host.
 
 use crate::shell::wide;
-use serde_json::Value;
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Networking::WinHttp::{
@@ -27,6 +26,10 @@ impl Handle {
         unsafe { WinHttpSetOption(self.0, option, (&raw const value).cast(), 4) };
     }
 }
+
+// SAFETY: WinHTTP handles may be used from any thread.
+unsafe impl Send for Handle {}
+unsafe impl Sync for Handle {}
 
 impl Drop for Handle {
     fn drop(&mut self) {
@@ -57,7 +60,7 @@ impl Http {
         }
     }
 
-    /// Returns the answer to a successful request. An empty answer is `Value::Null`.
+    /// Returns the answer to a successful request.
     pub fn send(
         &self,
         method: &str,
@@ -65,7 +68,7 @@ impl Http {
         path: &str,
         headers: &str,
         body: &str,
-    ) -> Option<Value> {
+    ) -> Option<Vec<u8>> {
         let (method, path, headers) = (wide(method), wide(path), wide(headers));
         // SAFETY: all texts end with a zero and outlive the calls. `status` and `buffer` have the
         // sizes that are passed along. Dropping closes the handles in the right order.
@@ -127,10 +130,7 @@ impl Http {
                 }
                 answer.extend_from_slice(&buffer[..read as usize]);
             }
-            if answer.is_empty() {
-                return Some(Value::Null);
-            }
-            serde_json::from_slice(&answer).ok()
+            Some(answer)
         }
     }
 }

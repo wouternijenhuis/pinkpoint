@@ -13,8 +13,8 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, GetSystemMetrics, IMAGE_ICON,
     LR_SHARED, LoadImageW, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, PostMessageW,
-    SM_CXSMICON, SM_CYSMICON, SetForegroundWindow, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP,
-    WM_NULL,
+    SM_CXSMICON, SM_CYSMICON, SetForegroundWindow, SetMenuDefaultItem, TPM_RIGHTBUTTON,
+    TrackPopupMenu, WM_APP, WM_NULL,
 };
 
 pub const WM_TRAY: u32 = WM_APP + 1;
@@ -25,6 +25,7 @@ pub const ID_AUTOSTART: usize = 3;
 pub const ID_EXIT: usize = 4;
 pub const ID_COMPANION: usize = 5;
 pub const ID_LOLALYTICS: usize = 6;
+pub const ID_OPEN: usize = 7;
 pub const ID_COLOUR: usize = 10;
 pub const ID_SHAPE: usize = 20;
 
@@ -97,6 +98,9 @@ pub fn show_menu(window: HWND, config: &Config, last_app: Option<&str>, matchup:
             AppendMenuW(menu, MF_SEPARATOR, 0, null());
         };
 
+        item(ID_OPEN, "Open Pinkpoint", false);
+        SetMenuDefaultItem(menu, ID_OPEN as u32, 0);
+        line();
         item(ID_ENABLED, "Enabled\tCtrl+Alt+P", config.enabled);
         line();
         heading("Colour");

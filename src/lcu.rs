@@ -1,0 +1,173 @@
+//! The connection to the League client, shared by the companion and the window.
+
+use crate::http::Http;
+use crate::shell;
+use pinkpoint::league;
+use pinkpoint::profile;
+use pinkpoint::store::Store;
+use serde_json::Value;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
+use std::{env, fs};
+
+const LIVE_PORT: u16 = 2999;
+
+/// Address and login of the running League client. Both change each time it starts.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Client {
+    port: u16,
+    headers: String,
+}
+
+pub struct Lcu {
+    http: Option<Http>,
+    /// Checked before every request, so switching off also stops a round that is under way.
+    enabled: AtomicBool,
+    found: Mutex<Option<(Instant, Option<Client>)>>,
+    /// Held while a file about an account is read and written again.
+    files: Mutex<()>,
+}
+
+impl Lcu {
+    pub fn new(enabled: bool) -> Self {
+        Self {
+            http: Http::new(),
+            enabled: AtomicBool::new(enabled),
+            found: Mutex::new(None),
+            files: Mutex::new(()),
+        }
+    }
+
+    pub fn enable(&self, on: bool) {
+        self.enabled.store(on, Ordering::SeqCst);
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.enabled.load(Ordering::SeqCst)
+    }
+
+    fn http(&self) -> Option<&Http> {
+        self.http.as_ref().filter(|_| self.enabled())
+    }
+
+    /// Looks again after a second, in case League was started again.
+    pub fn client(&self) -> Option<Client> {
+        let mut found = self.found.lock().unwrap_or_else(PoisonError::into_inner);
+        match &*found {
+            Some((at, client)) if at.elapsed() < Duration::from_secs(1) => client.clone(),
+            _ => {
+                let client = find_client();
+                *found = Some((Instant::now(), client.clone()));
+                client
+            }
+        }
+    }
+
+    pub fn bytes(&self, method: &str, path: &str, body: &str) -> Option<Vec<u8>> {
+        let client = self.client()?;
+        self.http()?
+            .send(method, client.port, path, &client.headers, body)
+    }
+
+    /// Returns the answer to a successful request. An empty answer is `Value::Null`.
+    pub fn request(&self, method: &str, path: &str, body: &str) -> Option<Value> {
+        parse(&self.bytes(method, path, body)?)
+    }
+
+    pub fn get(&self, path: &str) -> Option<Value> {
+        self.request("GET", path, "")
+    }
+
+    /// Asks the running game instead of the client.
+    pub fn live(&self, name: &str) -> Option<Value> {
+        let path = format!("/liveclientdata/{name}");
+        parse(&self.http()?.send("GET", LIVE_PORT, &path, "", "")?)
+    }
+
+    /// The account that is open in the client.
+    pub fn account(&self) -> Option<Value> {
+        self.get("/lol-summoner/v1/current-summoner")
+    }
+
+    /// Reads or changes what is stored about an account.
+    pub fn with_store<T>(&self, puuid: &str, action: impl FnOnce(&mut Store) -> T) -> Option<T> {
+        let _held = self.files.lock().unwrap_or_else(PoisonError::into_inner);
+        let folder = shell::data_folder()?.join("accounts");
+        Store::open(&folder, puuid).map(|mut store| action(&mut store))
+    }
+
+    /// The last 20 matches of any player, as far as League shows them.
+    pub fn recent_matches(&self, puuid: &str) -> Option<Vec<Value>> {
+        let answer = self.get(&format!(
+            "/lol-match-history/v1/products/lol/{puuid}/matches?begIndex=0&endIndex=19"
+        ))?;
+        let games = answer["games"]["games"].as_array()?;
+        Some(
+            games
+                .iter()
+                .filter_map(|game| profile::summary(game, puuid))
+                .collect(),
+        )
+    }
+
+    /// Name, ranks and matches of the open account. Stores them too, because League forgets old
+    /// matches and the window also shows them while League is closed.
+    pub fn remember_account(&self) -> Option<Value> {
+        let account = self.account()?;
+        let puuid = account["puuid"].as_str()?;
+        let ranks = self.get("/lol-ranked/v1/current-ranked-stats")?;
+        let mut shown = profile::person(&account, &ranks);
+        // Without an answer, the stored matches are still there.
+        let recent = self.recent_matches(puuid).unwrap_or_default();
+        let matches = self.with_store(puuid, |store| {
+            store.add_matches(recent);
+            store.set_profile(shown.clone());
+            store.matches()
+        })?;
+        let last = last_account()?;
+        if fs::read_to_string(&last).ok().as_deref() != Some(puuid) {
+            let _ = fs::write(last, puuid);
+        }
+        shown["matches"] = Value::Array(matches);
+        Some(shown)
+    }
+
+    /// What is stored about the account that was open most recently.
+    pub fn last_account(&self) -> Option<Value> {
+        let puuid = fs::read_to_string(last_account()?).ok()?;
+        self.with_store(&puuid, |store| {
+            let mut shown = store.profile()?;
+            shown["matches"] = Value::Array(store.matches());
+            Some(shown)
+        })?
+    }
+}
+
+/// Holds the number of the account that was open most recently.
+fn last_account() -> Option<PathBuf> {
+    Some(shell::data_folder()?.join("last-account.txt"))
+}
+
+fn parse(answer: &[u8]) -> Option<Value> {
+    if answer.is_empty() {
+        return Some(Value::Null);
+    }
+    serde_json::from_slice(answer).ok()
+}
+
+fn find_client() -> Option<Client> {
+    let settings = PathBuf::from(env::var_os("ProgramData")?).join(
+        "Riot Games\\Metadata\\league_of_legends.live\\league_of_legends.live.product_settings.yaml",
+    );
+    let settings = fs::read_to_string(settings).ok()?;
+    let folder = PathBuf::from(league::install_path(&settings)?);
+    let lockfile = fs::read_to_string(folder.join("lockfile")).ok()?;
+    let (port, password) = league::parse_lockfile(&lockfile)?;
+    let login = league::base64(format!("riot:{password}").as_bytes());
+    Some(Client {
+        port,
+        headers: format!("Authorization: Basic {login}\r\nContent-Type: application/json\r\n"),
+    })
+}
