@@ -189,20 +189,26 @@ export function empty(title, text, ...more) {
 
 /** Tabs that also work with the arrow keys. `all` is a list of [value, text]. */
 export function tabs(label, all, current, change) {
+  // The page is often drawn again, so the focus goes to the new tab.
+  const go = (value) => {
+    change(value);
+    document.getElementById(`tab-${label}-${value}`)?.focus();
+  };
   const move = (event) => {
     const at = all.findIndex(([value]) => value === current);
     const to = { ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: all.length - 1 }[event.key];
     if (to === undefined) return;
     event.preventDefault();
-    const [value] = all[(to + all.length) % all.length];
-    change(value);
-    document.getElementById(`tab-${label}-${value}`)?.focus();
+    go(all[(to + all.length) % all.length][0]);
   };
   return h("div", { className: "tabs", role: "tablist", "aria-label": label, onkeydown: move }, all.map(([value, text]) => h("button", {
     id: `tab-${label}-${value}`, role: "tab", "aria-selected": String(value === current), tabindex: value === current ? "0" : "-1",
-    onclick: () => change(value),
+    onclick: () => go(value),
   }, text)));
 }
+
+/** What belongs to a tab. */
+export const tabPanel = (label, value, ...children) => h("div", { className: "part", role: "tabpanel", "aria-labelledby": `tab-${label}-${value}` }, children);
 
 export function select(id, label, all, current, change) {
   return h("select", { id, "aria-label": label, onchange: (event) => change(event.target.value) },

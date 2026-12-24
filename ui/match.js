@@ -23,7 +23,9 @@ export function matchView(match, line, tools, start) {
 
 const everyone = (match) => match.teams.flatMap((team) => team.players.map((player) => ({ ...player, team: team.id, win: team.win })));
 const isMine = (match, player) => player.team === match.me?.team;
-const calls = (player) => player.me ? "You" : championName(player.champion);
+/** The words for whose match this is, which can be another player. */
+const mineIs = () => app.other ? `${app.other.name}'s` : "Your";
+const calls = (player) => player.me ? app.other?.name || "You" : championName(player.champion);
 
 function sorted(match) {
   const order = Object.keys(ROLES);
@@ -42,7 +44,8 @@ function rival(match) {
 
 function overview(match, line) {
   const { me, foe } = rival(match);
-  const team = match.teams.find((one) => one.id === match.me?.team);
+  // In Arena everybody is in one list, so there is no share of a team.
+  const team = match.teams.length === 2 && match.teams.find((one) => one.id === match.me?.team);
   return [
     h("dl", { className: "facts" },
       fact("K / D / A", `${line.kills} / ${line.deaths} / ${line.assists}`, kdaText(ratio(line.kills, line.deaths, line.assists))),
@@ -64,7 +67,7 @@ function versusUsual(match, line) {
   const average = !app.other && usual(line.champion, line.id);
   if (!average || line.result === "Remake") return null;
   const minutes = line.length / 60;
-  const team = match.teams.find((one) => one.id === match.me?.team);
+  const team = match.teams.length === 2 && match.teams.find((one) => one.id === match.me?.team);
   const rows = [
     ["CS per minute", line.cs / minutes, average.cs, (value) => value.toFixed(1)],
     average.kills !== null && team?.kills > 0 && ["Kill participation", (line.kills + line.assists) / team.kills, average.kills, (value) => `${Math.round(value * 100)}%`],
@@ -75,13 +78,13 @@ function versusUsual(match, line) {
     h("table", null, h("thead", null, h("tr", null, ["", "This match", "Usually", ""].map((head) => h("th", { scope: "col" }, head)))),
       h("tbody", null, rows.map(([label, now, before, show]) => h("tr", null, h("td", null, label), h("td", { className: "strong" }, show(now)), h("td", { className: "quiet" }, show(before)),
         h("td", null, Math.abs(now - before) < before * 0.05 ? "About the same" : now > before ? "▲ Higher" : "▼ Lower"))))),
-    h("p", { className: "quiet small" }, `From ${average.games} earlier ${average.own ? `matches on ${championName(line.champion)}` : "matches"}.`));
+    h("p", { className: "quiet small" }, `From ${average.games} other ${average.own ? `matches on ${championName(line.champion)}` : "matches"}.`));
 }
 
 function versusFoe(me, foe) {
   const line = (label, key, show = (value) => value) => h("tr", null, h("td", null, label), h("td", { className: "strong" }, show(me[key])), h("td", null, show(foe[key])));
-  return panel(`Your lane: ${ROLES[me.role]}`,
-    h("table", null, h("thead", null, h("tr", null, h("th", { scope: "col" }, ""), h("th", { scope: "col" }, h("div", { className: "who" }, picture("champion", me.champion, "tiny"), "You")),
+  return panel(`${mineIs()} lane: ${ROLES[me.role]}`,
+    h("table", null, h("thead", null, h("tr", null, h("th", { scope: "col" }, ""), h("th", { scope: "col" }, h("div", { className: "who" }, picture("champion", me.champion, "tiny"), calls(me))),
       h("th", { scope: "col" }, h("div", { className: "who" }, picture("champion", foe.champion, "tiny"), championName(foe.champion))))),
       h("tbody", null, h("tr", null, h("td", null, "K / D / A"), h("td", { className: "strong" }, `${me.kills} / ${me.deaths} / ${me.assists}`), h("td", null, `${foe.kills} / ${foe.deaths} / ${foe.assists}`)),
         line("Damage", "damage", thousands), line("Gold", "gold", thousands), line("CS", "cs"), line("Vision score", "vision"))));
@@ -107,7 +110,7 @@ function scoreboard(match, team, line, tools) {
   const most = Math.max(1, ...everyone(match).map((player) => player.damage));
   const result = line.result === "Remake" ? "Remake" : team.win ? "Win" : "Loss";
   return h("div", { className: "wide panel" }, h("table", null,
-    h("caption", null, h("span", { className: "strong" }, versus || ours ? sideName(ours) : "Other players"), versus && h("span", { className: `strong ${tone(result)}` }, result),
+    h("caption", null, h("span", { className: "strong" }, versus ? sideName(ours) : "All players"), versus && h("span", { className: `strong ${tone(result)}` }, result),
       h("span", { className: "quiet" }, [count(team.kills, "kill"), `${short(team.gold)} gold`].join(" · "))),
     h("thead", null, h("tr", null, ["Player", "K / D / A", "Damage", "Gold", "CS", "Vision", "Items"].map((text) => h("th", { scope: "col" }, text)))),
     h("tbody", null, team.players.map((player) => h("tr", { className: player.me ? "me" : "" },
@@ -147,15 +150,15 @@ function timeline(match) {
   const lines = (key) => [theirs && { look: "foe", values: theirs[key] }, { look: "you", values: mine[key] }].filter(Boolean);
   const [map, light] = match.map === 11 ? killMap(kills) : [null, () => {}];
   const tracks = [
-    { title: "Gold, your team against the other", height: 110, split: true, show: (value) => value ? `${value > 0 ? "+" : "−"}${short(Math.abs(value))}` : "0", lines: [{ look: "team", values: match.lead }] },
+    { title: `Gold, ${sideName(true).toLowerCase()} against the other`, height: 110, split: true, show: (value) => value ? `${value > 0 ? "+" : "−"}${short(Math.abs(value))}` : "0", lines: [{ look: "team", values: match.lead }] },
     { title: "Kills", height: 40, marks: kills.map((kill) => ({ at: kill.at / 60, ours: kill.ours, look: kill.me ? "you" : "" })) },
     { title: "Dragons, Barons, towers", height: 40, marks: events.map((event) => ({ at: event.at / 60, ours: event.ours })) },
-    ...(mine ? [["gold", "Your gold"], ["xp", "Your experience"], ["cs", "Your CS"]].map(([key, title]) =>
+    ...(mine ? [["gold", `${mineIs()} gold`], ["xp", `${mineIs()} experience`], ["cs", `${mineIs()} CS`]].map(([key, title]) =>
       ({ title: theirs ? `${title}, dashed: ${championName(foe.champion)}` : title, height: 80, floor: 0, show: short, lines: lines(key) })) : []),
   ];
   const at = (minute) => (one) => Math.floor(one.at / 60) === minute;
   const list = h("ul", { className: "lines small", "aria-label": "In this minute" });
-  const told = (kill) => `${kill.killer ? calls(kill.killer) : "The enemy"} killed ${kill.victim.me ? "you" : championName(kill.victim.champion)}`;
+  const told = (kill) => `${kill.killer ? calls(kill.killer) : "A tower or minions"} killed ${kill.victim.me && !app.other ? "you" : calls(kill.victim)}`;
   const moved = (minute) => {
     light(minute);
     const now = [...kills.filter(at(minute)).map((kill) => [kill.at, told(kill), kill.ours]),
@@ -170,7 +173,7 @@ function timeline(match) {
   const graph = chart({
     last, tracks, ticks: minuteTicks(last), read, moved, start: Math.round(last / 2),
     story: `Timeline of ${last} minutes. Gold difference of the teams: best ${ahead(Math.max(...match.lead))}, worst ${ahead(Math.min(...match.lead))}, at the end ${ahead(match.lead[last])}.`,
-    table: [["Minute", "Team gold", ...(mine ? ["Your gold", "Your XP", "Your CS", "Level"] : []), "Events"], match.lead.map((lead, minute) => [minute, ahead(lead),
+    table: [["Minute", "Team gold", ...(mine ? ["gold", "XP", "CS"].map((what) => `${mineIs()} ${what}`).concat("Level") : []), "Events"], match.lead.map((lead, minute) => [minute, ahead(lead),
       ...(mine ? ["gold", "xp", "cs", "level"].map((key) => thousands(value(key, minute))) : []),
       [...kills.filter(at(minute)).map((kill) => `${clock(kill.at)} ${told(kill)}`), ...events.filter(at(minute)).map((event) => `${clock(event.at)} ${event.what} for ${sideName(event.ours).toLowerCase()}`)].join("; ")])],
   });
@@ -220,9 +223,9 @@ function runes(match) {
     const player = all.find((one) => one.id === id) || all.find((one) => one.me) || all[0];
     const focused = document.activeElement?.id;
     holder.replaceChildren(h("div", { className: "pick", role: "group", "aria-label": "Player" }, all.map((one) => h("button", {
-      id: `runes-${one.id}`, "aria-pressed": String(one.id === player.id), "aria-label": one.me ? `${championName(one.champion)}, you` : championName(one.champion), title: championName(one.champion), onclick: () => pick(one.id),
+      id: `runes-${one.id}`, "aria-pressed": String(one.id === player.id), "aria-label": one.me ? `${championName(one.champion)}, ${app.other?.name || "you"}` : championName(one.champion), title: championName(one.champion), onclick: () => pick(one.id),
     }, picture("champion", one.champion, "face")))),
-    h("div", { className: "panel" }, h("h2", null, `${player.me ? "Your runes" : `Runes of ${championName(player.champion)}`}`),
+    h("div", { className: "panel" }, h("h2", null, `${player.me ? `${mineIs()} runes` : `Runes of ${championName(player.champion)}`}`),
       h("p", { className: "row quiet" }, player.spells.map((id) => h("span", { className: "who" }, picture("spell", id, "spell"), name("spell", id)))),
       h("div", { className: "halves" }, [player.runes.slice(0, 4), player.runes.slice(4)].map((part, index) => h("div", { className: "stack" },
         h("h3", { className: "who" }, picture("style", index ? player.style : player.primary, "tiny"), name("style", index ? player.style : player.primary)),

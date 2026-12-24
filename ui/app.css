@@ -64,6 +64,7 @@ main { overflow-y: auto; overflow-x: hidden; min-width: 0; scrollbar-gutter: sta
 .row.tight { gap: 8px; flex-wrap: nowrap; }
 .row.apart { justify-content: space-between; }
 .stack { display: grid; gap: 12px; align-content: start; min-width: 0; }
+.part { display: grid; gap: 24px; min-width: 0; }
 .columns { display: grid; grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr); gap: 24px; align-items: start; }
 .halves { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; align-items: start; }
 .panel { background: var(--surface); border-radius: 12px; padding: 16px; display: grid; gap: 12px; align-content: start; min-width: 0; }

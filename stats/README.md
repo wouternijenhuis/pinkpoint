@@ -36,8 +36,9 @@ for less played champions and combinations mean much.
 
 ## Stop
 
-Press Ctrl+C whenever you like. At most the last 25 matches are lost, and the next run goes on where
-this one was. A new patch starts the count again.
+Press Ctrl+C whenever you like. At most the last 25 matches are lost, and no match counts twice. The next
+run goes on at the start of the group of players that this one was at, so it first checks some old
+matches for a few minutes. A new patch starts the count again.
 
 One count is of one server and tier. To count another, delete `statistics-work.json` first.
 

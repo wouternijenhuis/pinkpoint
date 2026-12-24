@@ -4,6 +4,14 @@
 use serde_json::{Value, json};
 
 const MARK: &str = "pinkpoint-";
+/// What has to be the same in the player's own sets after a change.
+const KEPT: [&str; 5] = [
+    "uid",
+    "title",
+    "blocks",
+    "associatedChampions",
+    "associatedMaps",
+];
 
 fn sets(all: &Value) -> &[Value] {
     all["itemSets"].as_array().map_or(&[], Vec::as_slice)
@@ -49,6 +57,24 @@ pub fn describe(all: &Value) -> Value {
 pub fn with_set(all: &Value, wanted: &Value, now: i64) -> Option<(Value, String)> {
     let title = wanted["title"].as_str()?.trim();
     let champion = wanted["champion"].as_i64().filter(|&id| id > 0)?;
+    let old = wanted["uid"]
+        .as_str()
+        .and_then(|uid| sets(all).iter().position(|set| set["uid"] == uid));
+    if old.is_some_and(|index| !is_ours(&sets(all)[index])) {
+        return None;
+    }
+    // The window shows no amounts, so an amount that was chosen in League stays.
+    let amount = |id: i64| {
+        let blocks = old.and_then(|index| sets(all)[index]["blocks"].as_array());
+        blocks
+            .into_iter()
+            .flatten()
+            .filter_map(|block| block["items"].as_array())
+            .flatten()
+            .find(|item| item["id"].as_str() == Some(&id.to_string()))
+            .and_then(|item| item["count"].as_i64())
+            .unwrap_or(1)
+    };
     let blocks: Vec<Value> = wanted["blocks"]
         .as_array()?
         .iter()
@@ -57,7 +83,7 @@ pub fn with_set(all: &Value, wanted: &Value, now: i64) -> Option<(Value, String)
                 .as_array()?
                 .iter()
                 .filter_map(Value::as_i64)
-                .map(|id| json!({"id": id.to_string(), "count": 1}))
+                .map(|id| json!({"id": id.to_string(), "count": amount(id)}))
                 .collect();
             (!items.is_empty()).then(|| {
                 json!({"type": block["name"].as_str().unwrap_or("Items"), "items": items,
@@ -66,12 +92,6 @@ pub fn with_set(all: &Value, wanted: &Value, now: i64) -> Option<(Value, String)
         })
         .collect();
     if title.is_empty() || blocks.is_empty() || !all["itemSets"].is_array() {
-        return None;
-    }
-    let old = wanted["uid"]
-        .as_str()
-        .and_then(|uid| sets(all).iter().position(|set| set["uid"] == uid));
-    if old.is_some_and(|index| !is_ours(&sets(all)[index])) {
         return None;
     }
     let uid = match old {
@@ -86,7 +106,14 @@ pub fn with_set(all: &Value, wanted: &Value, now: i64) -> Option<(Value, String)
     let mut changed = all.clone();
     let list = changed["itemSets"].as_array_mut()?;
     match old {
-        Some(index) => list[index] = set,
+        Some(index) => {
+            let kept = &mut list[index];
+            kept["title"] = set["title"].clone();
+            kept["blocks"] = set["blocks"].clone();
+            if kept["associatedChampions"][0] != champion {
+                kept["associatedChampions"] = json!([champion]);
+            }
+        }
         None => list.push(set),
     }
     changed["timestamp"] = json!(now);
@@ -109,7 +136,7 @@ pub fn kept_the_rest(before: &Value, after: &Value) -> bool {
     sets(before).iter().filter(|set| !is_ours(set)).all(|set| {
         sets(after)
             .iter()
-            .any(|other| other["uid"] == set["uid"] && other["blocks"] == set["blocks"])
+            .any(|other| KEPT.iter().all(|&part| other[part] == set[part]))
     })
 }
 
@@ -126,6 +153,24 @@ mod tests {
     fn wanted() -> Value {
         json!({"title": " Malphite tank ", "champion": 54,
                "blocks": [{"name": "Core", "items": [3068, 3075]}, {"name": "Empty", "items": []}]})
+    }
+
+    #[test]
+    fn a_change_keeps_what_the_window_does_not_show() {
+        let (mut all, uid) = with_set(&existing(), &wanted(), 7).unwrap();
+        all["itemSets"][1]["associatedChampions"] = json!([54, 17]);
+        all["itemSets"][1]["blocks"][0]["items"][0]["count"] = json!(2);
+        let mut change = wanted();
+        change["uid"] = json!(uid);
+        change["title"] = json!("Renamed");
+        let (after, _) = with_set(&all, &change, 8).unwrap();
+        let set = &after["itemSets"][1];
+        assert_eq!(set["title"], "Renamed");
+        assert_eq!(set["associatedChampions"], json!([54, 17]));
+        assert_eq!(set["blocks"][0]["items"][0]["count"], 2);
+        let mut renamed = all.clone();
+        renamed["itemSets"][0]["title"] = json!("Not mine");
+        assert!(!kept_the_rest(&all, &renamed));
     }
 
     #[test]

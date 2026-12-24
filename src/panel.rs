@@ -550,10 +550,11 @@ unsafe extern "system" fn window_proc(
 mod tests {
     use super::*;
     use windows_sys::Win32::Graphics::Gdi::{
-        CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, GetDC, GetPixel, ReleaseDC,
+        BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, GetDC, GetPixel, ReleaseDC,
     };
-    use windows_sys::Win32::Storage::Xps::PrintWindow;
-    use windows_sys::Win32::UI::WindowsAndMessaging::GetDesktopWindow;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, GetDesktopWindow, MSG, PM_REMOVE, PeekMessageW,
+    };
 
     #[test]
     fn places_survive_another_resolution() {
@@ -599,13 +600,25 @@ mod tests {
             let dc = CreateCompatibleDC(screen);
             let bitmap = CreateCompatibleBitmap(screen, width, height);
             let original = SelectObject(dc, bitmap);
-            PrintWindow(window, dc, 0);
+            // The app always handles messages, and a new window only shows its content then.
+            let mut message = MSG::default();
+            for _ in 0..10 {
+                while PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    DispatchMessageW(&message);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            BitBlt(
+                dc, 0, 0, width, height, screen, area.left, area.top, SRCCOPY,
+            );
             let mut file = format!("P6 {width} {height} 255\n").into_bytes();
             for y in 0..height {
                 for x in 0..width {
                     file.extend(&GetPixel(dc, x, y).to_le_bytes()[..3]);
                 }
             }
+            let edge = GetPixel(dc, 1, height / 2);
+            assert!(edge & 0xff > 200, "{name} has no pink edge: {edge:06x}");
             SelectObject(dc, original);
             DeleteObject(bitmap);
             DeleteDC(dc);

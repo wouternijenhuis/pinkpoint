@@ -1,6 +1,6 @@
 // One kind of chart: tracks above each other that share a time ruler and a cursor.
 
-import { h, say, sideName, clock } from "./core.js";
+import { app, h, say, sideName, clock } from "./core.js";
 
 const [LEFT, RIGHT, GAP, TITLE, RULER] = [52, 12, 12, 20, 24];
 let charts = 0;
@@ -162,7 +162,7 @@ export function killMap(kills) {
   };
   return [h("div", null, map, h("p", { className: "key small" },
     h("span", { className: "ours" }, `● Kills of ${sideName(true).toLowerCase()}`), h("span", { className: "theirs" }, `◆ Kills of ${sideName(false).toLowerCase()}`),
-    h("span", { className: "quiet" }, "Pink edge: you took part"))), light];
+    h("span", { className: "quiet" }, `Pink edge: ${app.other ? app.other.name : "you"} took part`))), light];
 }
 
 export const when = (seconds) => h("time", null, clock(seconds));

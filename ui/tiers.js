@@ -1,6 +1,6 @@
 // Win rates of all champions, from the user's own count with the `stats` program.
 
-import { main, h, api, picture, championName, thousands, tabs, ROLES, meter, day } from "./core.js";
+import { main, h, api, picture, championName, thousands, tabs, ROLES, meter, day, tabPanel } from "./core.js";
 
 let data = null;
 let role = "TOP";
@@ -58,12 +58,12 @@ function render() {
     h("div", null, h("h1", null, "Tier list"), source()),
     h("div", { className: "row apart" }, tabs("role", Object.entries(ROLES), role, (value) => change("role", value)),
       h("label", { className: "tick" }, h("input", { id: "all", type: "checkbox", checked: all, onchange: (event) => change("all", event.target.checked) }), "Show champions with under 30 games")),
-    shown.length ? h("div", { className: "panel wide" }, h("table", null, h("thead", null, h("tr", null, heads.map(([key, text]) => h("th", { scope: "col", "aria-sort": order.by === key ? (order.down ? "descending" : "ascending") : null },
+    tabPanel("role", role, shown.length ? h("div", { className: "panel wide" }, h("table", null, h("thead", null, h("tr", null, heads.map(([key, text]) => h("th", { scope: "col", "aria-sort": order.by === key ? (order.down ? "descending" : "ascending") : null },
       h("button", { id: `sort-${key}`, onclick: () => { order = { by: key, down: order.by === key ? !order.down : key !== "name" }; render(); } }, text, order.by === key && (order.down ? " ↓" : " ↑")))))),
     h("tbody", null, shown.map((one) => h("tr", { className: "go" }, h("td", null, enough(one.games) ? h("span", { className: `tier ${"SA".includes(one.letter) ? "top" : ""}` }, one.letter) : h("span", { className: "quiet" }, "–")),
       h("td", null, h("div", { className: "who" }, picture("champion", one.id, "face middle"), h("a", { className: "link", href: `#champions/${one.id}/builds` }, one.name))),
       h("td", null, enough(one.games) ? [h("b", null, `${(one.win * 100).toFixed(1)}%`), meter((one.win - 0.4) * 5, "won")] : `${one.wins} of ${one.games}`),
-      h("td", null, `${(one.pick * 100).toFixed(1)}%`), h("td", null, `${(one.ban * 100).toFixed(1)}%`), h("td", null, thousands(one.games))))))) : h("p", { className: "quiet" }, `No champion has 30 games in this role yet. ${list.length ? "Tick the box to see them anyway." : ""}`),
+      h("td", null, `${(one.pick * 100).toFixed(1)}%`), h("td", null, `${(one.ban * 100).toFixed(1)}%`), h("td", null, thousands(one.games))))))) : h("p", { className: "quiet" }, `No champion has 30 games in this role yet. ${list.length ? "Tick the box to see them anyway." : ""}`)),
     h("p", { className: "quiet small" }, "The tier follows the win rate. A champion with few games is counted closer to 50%, so luck does not put it on top. The bars start at 40%.")));
   if (kept) document.getElementById(kept)?.focus();
 }

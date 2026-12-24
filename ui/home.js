@@ -1,6 +1,6 @@
 // The first page: the evening so far, with the most played champion behind it.
 
-import { app, h, once, picture, championName, scene, rankText, record, wins, losses, counted, count, sum, kda, kdaText, thousands, rate, day, panel, meter, nothingYet } from "./core.js";
+import { app, h, api, picture, championName, scene, rankText, record, wins, losses, counted, count, sum, kda, kdaText, thousands, rate, day, panel, meter, nothingYet } from "./core.js";
 import { recentRow } from "./matches.js";
 import { chart } from "./chart.js";
 
@@ -98,9 +98,14 @@ function pool(games) {
       meter(wins(list) / list.length, "won"), h("p", { className: "quiet small" }, `${count(list.length, "match")} · ${kdaText(kda(list))}`))))));
 }
 
+let mastery = { of: "", all: null };
+
 async function fillMastery(place) {
   if (app.me?.state !== "on") return;
-  const all = await once("mastery");
+  // It changes with every game and with another account.
+  const of = `${app.me.puuid}/${app.me.matches[0]?.id}`;
+  const all = mastery.of === of ? mastery.all : await api("mastery");
+  if (all) mastery = { of, all };
   if (!all?.length) return;
   place.replaceChildren(panel("Mastery", h("ul", { className: "lines" }, all.slice(0, 5).map((one) => h("li", null, picture("champion", one.champion, "face middle"),
     h("a", { className: "link grow", href: `#champions/${one.champion}` }, championName(one.champion)), h("span", { className: "quiet" }, `Level ${one.level}`), h("b", null, thousands(one.points)))))));

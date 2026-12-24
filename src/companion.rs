@@ -299,7 +299,6 @@ impl League {
             shown["ready"] = json!({
                 "open": ready["state"] == "InProgress",
                 "answer": ready["playerResponse"],
-                "passed": ready["timer"],
             });
         }
         shown
@@ -377,9 +376,11 @@ impl League {
 
     /// Called once the game is over.
     fn store_build(&mut self) -> Option<()> {
+        self.watched.as_ref()?;
+        // Without an account it stays, and the next round tries again.
+        let account = self.lcu.account()?;
         let (id, watched) = self.watched.take()?;
         let (id, build) = (id?, watched.build()?);
-        let account = self.lcu.account()?;
         self.lcu.with_store(account["puuid"].as_str()?, |store| {
             store.add_build(id, build);
         })
@@ -396,9 +397,11 @@ impl League {
 /// that go with the page. Returns what to tell the user.
 pub fn save_setup(lcu: &Lcu, id: i64, champion: &str, page: &RunePage) -> String {
     let _alone = lcu.saving.lock().unwrap_or_else(PoisonError::into_inner);
-    let spells = save_spells(lcu, id, &page.spells).is_some();
+    if lcu.account().is_none() {
+        return "League is not open, so nothing was saved".to_owned();
+    }
     let runes = save_runes(lcu, champion, page);
-    if spells {
+    if save_spells(lcu, id, &page.spells).is_some() {
         format!("{runes}. Spells are set")
     } else {
         runes
@@ -408,7 +411,7 @@ pub fn save_setup(lcu: &Lcu, id: i64, champion: &str, page: &RunePage) -> String
 fn save_runes(lcu: &Lcu, champion: &str, page: &RunePage) -> String {
     match try_save(lcu, champion, page) {
         Some(Some(name)) => format!("Saved in League as \"{name}\""),
-        Some(None) => "No free rune page. Nothing changed".to_owned(),
+        Some(None) => "No free rune page. Your runes did not change".to_owned(),
         None => "League did not accept this. Check your runes".to_owned(),
     }
 }

@@ -17,8 +17,14 @@ export async function draw(tools, known) {
     if (what === "companion") tools.refresh();
   };
   const panels = async (action) => {
-    if (!await api("panels", { action })) return tell("This did not work. Try again");
+    const before = moving;
     if (action !== "back") moving = action === "move";
+    if (!await api("panels", { action })) {
+      moving = before;
+      return tell("This did not work. Try again");
+    }
+    // Somebody who has left in the meantime no longer sees the button that ends it.
+    if (action === "move" && location.hash.slice(1) !== "settings") return void api("panels", { action: "stay" });
     await draw(tools, settings);
   };
   const toggle = (id, label, text) => h("label", { className: "setting" }, h("span", null, h("span", { className: "strong" }, label), h("br"), h("span", { className: "quiet small" }, text)),

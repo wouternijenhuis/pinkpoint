@@ -6,6 +6,7 @@ use pinkpoint::league::{self, RunePage};
 use pinkpoint::profile;
 use pinkpoint::store::Store;
 use serde_json::Value;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -30,6 +31,8 @@ pub struct Lcu {
     files: Mutex<()>,
     /// Held while something is saved in League, so two clicks never make two pages.
     pub saving: Mutex<()>,
+    /// Matches that League did not send. They are not asked for again until the next start.
+    missing: Mutex<HashSet<i64>>,
 }
 
 impl Lcu {
@@ -40,6 +43,7 @@ impl Lcu {
             found: Mutex::new(None),
             files: Mutex::new(()),
             saving: Mutex::new(()),
+            missing: Mutex::default(),
         }
     }
 
@@ -144,9 +148,16 @@ impl Lcu {
             store.without_matchup()
         })?;
         // A few at a time, so the page never waits long.
-        for id in unknown.into_iter().take(5) {
+        let missing = || self.missing.lock().unwrap_or_else(PoisonError::into_inner);
+        let open: Vec<i64> = {
+            let missing = missing();
+            let open = unknown.into_iter().filter(|id| !missing.contains(id));
+            open.take(5).collect()
+        };
+        for id in open {
             let game = self.get(&format!("/lol-match-history/v1/games/{id}"));
             let Some(found) = game.and_then(|game| profile::matchup(&game, puuid)) else {
+                missing().insert(id);
                 continue;
             };
             self.with_store(puuid, |store| store.add_matchup(id, found));

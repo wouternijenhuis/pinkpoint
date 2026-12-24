@@ -10,7 +10,8 @@ let again = () => {};
 const details = new Map();
 
 export function show(id, champion) {
-  if (champion) filters = { queue: "", champion: String(champion), custom: false };
+  // An old filter could hide the match that has to open.
+  if (champion || id) filters = { queue: "", champion: champion ? String(champion) : "", custom: false };
   selected = id ?? null;
   reading = Boolean(id) && small.matches;
 }
@@ -95,8 +96,7 @@ export function draw(tools) {
     }))
     : h("div", { className: "empty" }, h("h2", null, all.length ? "No matches with these filters" : "League shows no recent matches of this player"),
       all.length > 0 && h("button", { className: "button", onclick: () => { filters = { queue: "", champion: "", custom: filters.custom }; again(); } }, "Clear filters"));
-  main.replaceChildren(h("div", { id: "browse", className: `browse${reading ? " reading" : ""}` },
-    h("section", { className: "list", "aria-label": "Match list" },
+  const listing = h("section", { className: "list", "aria-label": "Match list" },
       app.other && header(tools),
       h("div", { className: "filters" },
         select("queue", "Queue", [["", "All queues"], ...queues.map((one) => [one, one])], filters.queue, set("queue")),
@@ -104,8 +104,12 @@ export function draw(tools) {
         all.some((game) => game.custom) && h("label", { className: "tick" }, h("input", {
           type: "checkbox", id: "custom", checked: filters.custom, onchange: (event) => set("custom")(event.target.checked),
         }), "Custom games")),
-      list),
-    h("section", { className: "detail", "aria-label": "Match details", tabindex: "-1" })));
+      list);
+  // An open match stays as it is, with its place and its tab, while the list is drawn again.
+  const open = document.getElementById("browse");
+  if (open) open.querySelector(".list").replaceWith(listing);
+  else main.replaceChildren(h("div", { id: "browse", className: "browse" }, listing, h("section", { className: "detail", "aria-label": "Match details", tabindex: "-1" })));
+  setReading(reading);
   drawDetail(tools);
 }
 
@@ -176,7 +180,14 @@ async function drawDetail(given) {
   tools = given || tools;
   const place = main.querySelector(".detail");
   const line = person()?.matches?.find((game) => game.id === selected);
-  if (!place || !line) return void place?.replaceChildren();
+  if (!place) return;
+  if (!line) {
+    delete place.dataset.shown;
+    delete place.dataset.match;
+    return void place.replaceChildren();
+  }
+  const shows = JSON.stringify([line.id, line.lp, line.build, person().puuid]);
+  if (place.dataset.shown === shows) return;
   const mine = ++asked;
   const back = h("button", { className: "button back", onclick: closeDetail }, "Back to matches");
   const top = (match) => scene(line.champion, "low", back, h("div", { className: "row" }, picture("champion", line.champion, "face large"),
@@ -184,13 +195,16 @@ async function drawDetail(given) {
       h("p", null, h("span", { className: `strong ${tone(line.result)}` }, line.result), Number.isInteger(line.lp) && h("b", null, ` ${signed(line.lp)} LP`),
         ` · ${queueName(line.queue)} · ${clock(line.length)} · ${day(line.at)} ${time(line.at)}`))));
   // The art stays while only the details are filled in.
-  if (place.dataset.match !== String(line.id)) {
-    place.dataset.match = line.id;
+  const head = `${line.id}/${line.lp}/${person().puuid}`;
+  if (place.dataset.match !== head) {
+    place.dataset.match = head;
     place.replaceChildren(top(), h("div", { className: "body", "aria-busy": "true" }, h("p", { className: "quiet" }, "Loading the match…")));
     place.scrollTop = 0;
   }
   const match = await load(line.id, person().puuid);
   if (mine !== asked || !place.isConnected) return;
+  if (match) place.dataset.shown = shows;
+  else delete place.dataset.shown;
   const live = ["on", "other"].includes(person().state);
   place.lastElementChild.replaceWith(h("div", { className: "body" }, match ? matchView(match, line, tools) : [
     h("h2", null, "The full match is not available"),

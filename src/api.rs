@@ -378,11 +378,16 @@ impl Api {
         let (path, before) = self.stored_item_sets()?;
         let wanted = change(&before)?;
         lcu.request("PUT", &path, &wanted.to_string())?;
-        let after = lcu.get(&path)?;
+        // It was sent. Without an answer to the question what is there now, the page says so.
+        let Some(after) = lcu.get(&path) else {
+            return Some(json!({"sets": itemsets::describe(&wanted), "saved": false}));
+        };
         if !itemsets::kept_the_rest(&before, &after) {
             // Puts back what was there. League should never get this far.
-            lcu.request("PUT", &path, &before.to_string());
-            return None;
+            let restored = lcu.request("PUT", &path, &before.to_string()).is_some();
+            return (!restored).then(
+                || json!({"sets": itemsets::describe(&after), "saved": false, "lost": true}),
+            );
         }
         let sets = itemsets::describe(&after);
         Some(json!({"sets": sets, "saved": sets == itemsets::describe(&wanted)}))

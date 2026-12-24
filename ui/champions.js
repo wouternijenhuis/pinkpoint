@@ -1,6 +1,6 @@
 // All champions the user plays, and a page for each one.
 
-import { app, main, h, once, picture, name, champions, championName, scene, person, counted, wins, rate, percent, count, kda, kdaText, sum, thousands, ROLES, panel, tabs, select, meter, fact, day, useSetup, runeList, nothingYet } from "./core.js";
+import { app, main, h, once, picture, name, champions, championName, scene, person, counted, wins, rate, percent, count, kda, kdaText, sum, thousands, ROLES, panel, tabs, tabPanel, select, meter, fact, day, useSetup, runeList, nothingYet } from "./core.js";
 import { chart } from "./chart.js";
 import { statistics, loadStatistics, enough, howTo, source } from "./tiers.js";
 import { recentRow } from "./matches.js";
@@ -31,7 +31,7 @@ export function draw(tools, id, part) {
     const others = search.length > 1 ? champions().filter((one) => one.name.toLowerCase().includes(search.toLowerCase()) && !list.some((mine) => mine.id === one.id)).slice(0, 12) : [];
     body.replaceChildren(...[table ? asTable(list, render) : [!search && !role && list.length > 3 && h("div", { className: "stars" }, list.slice(0, 3).map(star)), h("div", { className: "tiles" }, (!search && !role && list.length > 3 ? list.slice(3) : list).map(tile))],
       !list.length && !others.length && h("p", { className: "quiet" }, "No champion fits."),
-      others.length > 0 && [h("h2", null, "Not played yet"), h("div", { className: "tiles" }, others.map((one) => h("a", { className: "tile", href: `#champions/${one.id}` }, h("div", { className: "row tight" }, picture("champion", one.id, "face"), h("b", { className: "cut" }, one.name)))))]].flat(Infinity).filter(Boolean));
+      others.length > 0 && [h("h2", null, "Other champions"), h("div", { className: "tiles" }, others.map((one) => h("a", { className: "tile", href: `#champions/${one.id}` }, h("div", { className: "row tight" }, picture("champion", one.id, "face"), h("b", { className: "cut" }, one.name)))))]].flat(Infinity).filter(Boolean));
   };
   const body = h("div", { className: "stack" });
   main.replaceChildren(h("div", { className: "page plain" }, h("div", null, h("h1", null, "Champions"), h("p", { className: "quiet small" }, `From ${count(counted(person().matches).length, "match")}${app.other ? ` of ${app.other.name}` : " saved on this PC"}. Remakes and custom games do not count.`)),
@@ -68,7 +68,7 @@ async function one(tools, id, part = "you") {
   main.replaceChildren(h("div", { className: "page" }, scene(id, "", h("a", { className: "link", href: "#champions" }, "All champions"), h("div", { className: "row" }, picture("champion", id, "face large"),
     h("div", null, h("h1", null, championName(id)), h("p", { className: "quiet" }, champion?.title || ""))),
   games.length > 0 && h("p", null, h("b", null, `${rate(wins(games), games.length)} won`), ` · ${kdaText(kda(games))} · ${count(games.length, "match")}`)),
-  tabs("champion", [["you", app.other ? app.other.name : "You"], ["builds", "Builds and counters"], ["abilities", "Abilities"]], views[part] ? part : "you", (to) => { location.hash = `#champions/${id}/${to}`; }), body()));
+  tabs("champion", [["you", app.other ? app.other.name : "You"], ["builds", "Builds and counters"], ["abilities", "Abilities"]], views[part] ? part : "you", (to) => { location.hash = `#champions/${id}/${to}`; }), tabPanel("champion", views[part] ? part : "you", body())));
   if (document.activeElement === document.body) document.getElementById(`tab-champion-${part}`)?.focus({ preventScroll: true });
 }
 
@@ -114,15 +114,15 @@ function builds(id) {
     const items = (title, list) => list?.length > 0 && panel(title, h("ul", { className: "lines" }, list.map((one) => h("li", null, h("div", { className: "items grow" }, one.ids.map((item) => picture("item", item, "item", true))), told(one)))));
     const versus = (all.versus || []).filter((one) => enough(one.games)).map((one) => ({ ...one, rate: one.wins / one.games })).sort((a, b) => b.rate - a.rate);
     const foes = (title, list) => panel(title, h("ul", { className: "lines" }, list.map((one) => h("li", null, picture("champion", one.id, "face middle"), h("a", { className: "link grow", href: `#champions/${one.id}/builds` }, championName(one.id)), told(one)))));
-    const save = (one) => useSetup(id, { title: name("rune", one.runes[0]), keystone: name("rune", one.runes[0]), primary: one.primary, secondary: one.secondary, runes: one.runes, spells: all.spells?.[0]?.ids || [] });
+    const save = (one) => useSetup(id, { title: name("rune", one.runes[0]), keystone: name("rune", one.runes[0]), primary: one.primary, secondary: one.secondary, runes: one.runes, spells: [] });
     holder.replaceChildren(...[source(), tabs("lane", roles.map(([key, one]) => [key, `${ROLES[key]} (${thousands(one.games)})`]), build, render),
       !enough(all.games) && h("p", { className: "care" }, "Under 30 games, so these numbers are mostly luck."),
-      h("div", { className: "columns" }, h("div", { className: "stack" }, all.runes?.length > 0 && panel("Runes", all.runes.slice(0, 3).map((one) => h("div", { className: "block" }, h("div", { className: "row apart" }, h("p", null, h("b", null, enough(one.games) ? `${percent(one.wins, one.games)} wins` : `${one.wins} of ${one.games} won`), h("span", { className: "quiet" }, ` · ${count(one.games, "game")}`)), h("button", { className: "button", "aria-label": `Save ${name("rune", one.runes[0])} in League`, onclick: () => save(one) }, "Save in League")), runeList(one.primary, one.secondary, one.runes)))),
+      tabPanel("lane", build, h("div", { className: "columns" }, h("div", { className: "stack" }, all.runes?.length > 0 && panel("Runes", all.runes.slice(0, 3).map((one) => h("div", { className: "block" }, h("div", { className: "row apart" }, h("p", null, h("b", null, enough(one.games) ? `${percent(one.wins, one.games)} wins` : `${one.wins} of ${one.games} won`), h("span", { className: "quiet" }, ` · ${count(one.games, "game")}`)), h("button", { className: "button", "aria-label": `Save ${name("rune", one.runes[0])} in League`, onclick: () => save(one) }, "Save in League")), runeList(one.primary, one.secondary, one.runes)))),
         h("div", { className: "halves" }, items("First three items", all.core), items("Later items", all.late), items("Start", all.start), items("Boots", all.boots))),
       h("div", { className: "stack" }, all.skills?.length > 0 && panel("Skill order", h("ul", { className: "lines" }, all.skills.map((one) => h("li", null, h("span", { className: "grow" }, h("b", null, [...one.max].join(" › ")), h("br"), h("span", { className: "quiet small" }, `Start ${[...one.start].join(", ")}`)), told(one))))),
         all.spells?.length > 0 && panel("Summoner spells", h("ul", { className: "lines" }, all.spells.map((one) => h("li", null, h("div", { className: "items grow" }, one.ids.map((spell) => picture("spell", spell, "item", true))), told(one))))),
-        versus.length > 0 ? [foes("Best lanes", versus.slice(0, 5)), foes("Hardest lanes", versus.slice(-5).reverse())] : panel("Lanes", h("p", { className: "quiet" }, "No lane opponent has 30 games yet.")),
-        all.core?.length > 0 && h("button", { className: "button", onclick: () => startSet(id, all) }, "Make an item set from this")))].flat().filter(Boolean));
+        versus.length > 0 ? [foes("Best lanes", versus.slice(0, Math.min(5, Math.ceil(versus.length / 2)))), versus.length > 1 && foes("Hardest lanes", versus.slice(Math.ceil(versus.length / 2)).slice(-5).reverse())] : panel("Lanes", h("p", { className: "quiet" }, "No lane opponent has 30 games yet.")),
+        all.core?.length > 0 && h("button", { className: "button", onclick: () => startSet(id, all) }, "Make an item set from this"))))].flat().filter(Boolean));
   };
   render(build);
   return holder;

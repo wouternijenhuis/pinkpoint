@@ -30,14 +30,17 @@ function drawRail() {
   const [page] = route();
   const text = now.moment(app.live);
   const link = ([id, label, path], index) => h("a", { href: `#${id}`, id: `rail-${id}`, "aria-current": id === page ? "page" : null, title: `Alt+${index + 1}` },
-    h("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" }, h("path", { d: path })), h("span", null, id === "now" && text ? text : label), id === "now" && text && h("span", { className: "point", "aria-hidden": "true" }));
+    h("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" }, h("path", { d: path })), h("span", null, id === "now" && text ? text : label, id === "now" && h("time", { "aria-hidden": "true" })), id === "now" && text && h("span", { className: "point", "aria-hidden": "true" }));
   const state = { on: "League is open", closed: "League is closed", off: "Companion is off" }[app.me?.state] || "";
-  const now_ = JSON.stringify([page, text, state]);
+  const state_ = JSON.stringify([page, text, state]);
   const rail = document.getElementById("rail");
-  if (rail.dataset.shown === now_) return;
-  rail.dataset.shown = now_;
+  // Only this text changes each second, so nobody loses the focus or a click.
+  const time = () => { rail.querySelector("time").textContent = now.left() && ` ${now.left()}`; };
+  if (rail.dataset.shown === state_) return time();
+  rail.dataset.shown = state_;
   const kept = rail.contains(document.activeElement) && document.activeElement.id;
   rail.replaceChildren(...PAGES.slice(0, 5).map(link), h("span", { className: "grow" }), link(PAGES[5], 5), h("p", { className: "state" }, state));
+  time();
   if (kept) document.getElementById(kept)?.focus();
 }
 
@@ -82,7 +85,7 @@ async function openPlayer(puuid) {
   const mine = ++asked;
   const answer = await api(`profile/${encodeURIComponent(puuid)}`);
   if (mine !== asked) return tell("");
-  if (!answer) return tell("League does not show this player");
+  if (!answer) return tell(app.me?.state === "on" ? "League does not show this player" : "Open League to see other players");
   tell("");
   app.other = answer;
   matches.reset();
@@ -126,23 +129,28 @@ async function refresh() {
   }
   drawRail();
   const [page] = route();
-  if (page === "now" || (!app.other && (page === "matches" || page === "champions")) || (nameless && page !== "settings")) draw();
+  if (page === "now" || (page === "builds" && switched) || (!app.other && (page === "matches" || page === "champions")) || (nameless && page !== "settings")) draw();
 }
 
 async function look() {
   const live = await api("live");
   if (!live) return;
   const over = app.live?.kind === "game" && live.kind !== "game";
+  const began = ["draft", "game"].includes(live.kind) && app.live?.kind !== live.kind;
   app.live = live;
   now.follow(live);
   drawRail();
   if (route()[0] === "now") now.draw(tools);
   if (over) refresh();
+  if (began) tiers.loadStatistics().then((all) => { if (all?.matches && route()[0] === "now") { now.forget(); now.draw(tools); } });
 }
 
 addEventListener("hashchange", () => {
   asked++;
-  if (route()[0] === "now") app.other = null;
+  if (route()[0] === "now" && app.other) {
+    app.other = null;
+    matches.reset();
+  }
   draw();
 });
 addEventListener("keydown", (event) => {

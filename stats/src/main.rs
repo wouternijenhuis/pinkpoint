@@ -48,6 +48,8 @@ const TIERS: [&str; 7] = [
     "IRON", "BRONZE", "SILVER", "GOLD", "PLATINUM", "EMERALD", "DIAMOND",
 ];
 const DIVISIONS: [&str; 4] = ["I", "II", "III", "IV"];
+/// How long the item data of an older patch is used before looking for the right one.
+const ITEMS_AGAIN: Duration = Duration::from_secs(3600);
 const SAVE_EVERY: u64 = 25;
 const HISTORY_SECONDS: u64 = 14 * 24 * 60 * 60;
 
@@ -174,8 +176,8 @@ struct Run {
     count: Count,
     folder: PathBuf,
     options: Options,
-    /// Item data, and the patch it was fetched for.
-    items: Option<(String, Items)>,
+    /// Item data, the patch it was fetched for, and when to look again if it was of another patch.
+    items: Option<(String, Items, Option<Instant>)>,
     started: Instant,
     counted: u64,
 }
@@ -184,7 +186,9 @@ impl Run {
     /// Fetches the item data of the current patch, once.
     fn need_items(&mut self) -> Result<bool, Stop> {
         let patch = self.count.patch().unwrap_or_default();
-        if self.items.as_ref().is_some_and(|(of, _)| *of == patch) {
+        if self.items.as_ref().is_some_and(|(of, _, again)| {
+            *of == patch && again.is_none_or(|at| Instant::now() < at)
+        }) {
             return Ok(true);
         }
         let versions = json_answer(self.client.data_dragon("/api/versions.json")?);
@@ -210,7 +214,8 @@ impl Run {
         let Some(items) = file.as_ref().and_then(Items::read) else {
             return Ok(false);
         };
-        self.items = Some((patch, items));
+        let again = (!version.starts_with(&prefix)).then(|| Instant::now() + ITEMS_AGAIN);
+        self.items = Some((patch, items, again));
         Ok(true)
     }
 
@@ -230,7 +235,7 @@ impl Run {
             println!("Could not get the item data from Data Dragon. Trying again in a minute.");
             return self.client.pause(60_000);
         }
-        let Some((_, items)) = &self.items else {
+        let Some((_, items, _)) = &self.items else {
             return Ok(());
         };
         if !self.count.add(id, &game, &timeline, items) {
@@ -285,8 +290,15 @@ impl Run {
                     }
                 }
             }
+            // The place is only kept when it is saved.
+            let next = if division < 3 {
+                (page, division + 1)
+            } else {
+                (page + 1, 0)
+            };
+            self.count.place = next;
+            save(&self.folder, &mut self.count);
             if division < 3 {
-                self.count.place = (page, division + 1);
                 continue;
             }
             // All four divisions were empty, so the last page has been passed.
@@ -297,8 +309,6 @@ impl Run {
                     self.client.pause(300_000)?;
                 }
                 counted_before = self.counted;
-            } else {
-                self.count.place = (page + 1, 0);
             }
             empty = 0;
         }

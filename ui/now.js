@@ -11,19 +11,26 @@ let before = "";
 let update = null;
 let chosen = 0;
 let deadline = 0;
+/** The newest match from before this game, so it is not taken for the one that just ended. */
+let earlier = 0;
+let opened = 0;
 
 /** What is going on, for the rail. */
 export function moment(live) {
-  if (live?.kind === "draft") return deadline ? `Champion select ${clock(Math.max(0, Math.ceil((deadline - Date.now()) / 1000)))}` : "Champion select";
+  if (live?.kind === "draft") return "Champion select";
   if (live?.kind === "game") return "In game";
   if (live?.lobby?.ready?.open) return "Match found";
   return "";
 }
 
+/** The time that is left there. */
+export const left = () => app.live?.kind === "draft" && deadline ? clock(Math.max(0, Math.ceil((deadline - Date.now()) / 1000))) : "";
+
 /** Keeps the time that champion select has left, so it counts down between two answers. */
 export function follow(live) {
-  const left = live?.kind === "draft" ? live.board.left : -1;
-  const end = left > 0 ? Date.now() + left : 0;
+  if (["draft", "game"].includes(live?.kind)) earlier = app.me?.matches?.[0]?.id || 0;
+  const wait = live?.kind === "draft" ? live.board.left : -1;
+  const end = wait > 0 ? Date.now() + wait : 0;
   if (!end || Math.abs(end - deadline) > 1500) deadline = end;
 }
 
@@ -33,7 +40,7 @@ export function draw(tools) {
   const live = app.live;
   if (update?.(live)) return;
   update = null;
-  const now = JSON.stringify([live?.kind, live?.kind === "draft" ? { ...live, board: { ...live.board, left: 0 } } : live, app.me?.state, app.me?.matches?.[0]?.id, app.me?.matches?.[0]?.lp, Object.keys(app.catalog).length]);
+  const now = JSON.stringify([live?.kind, live?.kind === "draft" ? { ...live, board: { ...live.board, left: 0 } } : kindOf(live) === "over" ? "over" : live, app.me?.state, app.me?.matches?.[0]?.id, app.me?.matches?.[0]?.lp, Object.keys(app.catalog).length]);
   if (now === before && main.querySelector("[data-now]")) return;
   const changed = main.dataset.moment !== kindOf(live);
   main.dataset.moment = kindOf(live);
@@ -231,12 +238,14 @@ function advice(champion, role) {
 
 function over(live, tools) {
   const line = app.me?.matches?.[0];
-  const fresh = line && Date.now() - (line.at + line.length * 1000) < 20 * 60000;
+  const fresh = line && line.id !== earlier && Date.now() - (line.at + line.length * 1000) < 20 * 60000;
   if (!fresh) {
     return empty("Game over", "League is still counting. Your match opens here by itself.");
   }
+  const start = opened === line.id ? undefined : "overview";
+  opened = line.id;
   const place = h("div", { className: "stack" }, h("p", { className: "quiet" }, "Loading the match…"));
-  load(line.id, app.me.puuid).then((match) => { place.replaceChildren(match ? matchView(match, line, tools, "overview") : h("a", { className: "link", href: "#matches" }, "Open it under Matches")); });
+  load(line.id, app.me.puuid).then((match) => { place.replaceChildren(match ? matchView(match, line, tools, start) : h("a", { className: "link", href: "#matches" }, "Open it under Matches")); });
   return h("div", { className: "page" }, scene(line.champion, "", h("p", null, h("span", { className: `huge ${tone(line.result)}` }, line.result === "Win" ? "Win" : line.result)),
     h("p", { className: "big" }, `${championName(line.champion)} · ${line.kills} / ${line.deaths} / ${line.assists}`), Number.isInteger(line.lp) && h("p", { className: "big" }, `${signed(line.lp)} LP`)), place);
 }

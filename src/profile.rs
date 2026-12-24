@@ -344,7 +344,7 @@ pub fn detail(game: &Value, timeline: &Value, puuid: &str) -> Option<Value> {
                 "at": number(&event["timestamp"]) / 1000,
                 "killer": number(&event["killerId"]),
                 "victim": number(&event["victimId"]),
-                "assists": event["assistingParticipantIds"],
+                "assists": event["assistingParticipantIds"].as_array().cloned().unwrap_or_default(),
                 "x": number(&event["position"]["x"]),
                 "y": number(&event["position"]["y"]),
             })
