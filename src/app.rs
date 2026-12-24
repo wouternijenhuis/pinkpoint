@@ -1,0 +1,284 @@
+//! Ties everything together: one hidden window, one thread, one message loop.
+
+use crate::overlay::Overlay;
+use crate::{shell, system, tray};
+use pinkpoint::art::Colour;
+use pinkpoint::config::{Config, Shape};
+use std::cell::RefCell;
+use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicU32, Ordering};
+use windows_sys::Win32::Foundation::{
+    ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, WPARAM,
+};
+use windows_sys::Win32::Graphics::Dwm::DwmFlush;
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Threading::{CreateMutexW, Sleep};
+use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EVENT_SYSTEM_FOREGROUND,
+    GetForegroundWindow, GetMessageW, MSG, PM_REMOVE, PeekMessageW, PostQuitMessage,
+    RegisterClassW, RegisterWindowMessageW, SPI_SETCURSORS, TranslateMessage,
+    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_COMMAND, WM_DESTROY, WM_DISPLAYCHANGE,
+    WM_ENDSESSION, WM_HOTKEY, WM_LBUTTONUP, WM_QUIT, WM_RBUTTONUP, WM_SETTINGCHANGE, WNDCLASSW,
+    WS_POPUP,
+};
+use windows_sys::w;
+
+struct App {
+    config: Config,
+    overlay: Overlay,
+    /// The last program in front that was not the taskbar or Pinkpoint.
+    last_app: Option<String>,
+    /// Whether that program is in front right now.
+    in_front: bool,
+}
+
+impl App {
+    fn overlay_wanted(&self) -> bool {
+        self.config.enabled
+            && self.in_front
+            && self
+                .last_app
+                .as_ref()
+                .is_some_and(|app| self.config.has_game(app))
+    }
+}
+
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+}
+
+/// Explorer sends this message to every window when the taskbar restarts.
+static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
+
+/// Runs `action` on the app. Keep calls that can send messages to our own windows out of it.
+fn with_app<T>(action: impl FnOnce(&mut App) -> T) -> Option<T> {
+    APP.with(|app| app.borrow_mut().as_mut().map(action))
+}
+
+pub fn run() {
+    // SAFETY: the mutex is meant to live until the process ends.
+    unsafe {
+        CreateMutexW(null(), 0, w!("Local\\Pinkpoint"));
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            return;
+        }
+    }
+    // Never leave the user with replaced cursors after a crash.
+    std::panic::set_hook(Box::new(|_| system::restore()));
+
+    let config = shell::load_config();
+    let mut overlay = Overlay::new();
+    overlay.set_image(config.shape.image(), config.colour);
+    APP.set(Some(App {
+        config,
+        overlay,
+        last_app: None,
+        in_front: false,
+    }));
+
+    let window = create_window();
+    tray::add(window);
+    apply_system_cursors();
+    foreground_changed();
+    // SAFETY: the callback is a plain function and runs on this thread's message loop.
+    unsafe {
+        RegisterHotKey(
+            window,
+            1,
+            MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
+            u32::from(b'P'),
+        );
+        SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            null_mut(),
+            Some(on_foreground),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        );
+    }
+
+    message_loop();
+    system::restore();
+}
+
+fn create_window() -> HWND {
+    // A normal hidden window, because message-only windows miss broadcasts.
+    // SAFETY: names are static and `window_proc` has the right signature.
+    unsafe {
+        TASKBAR_CREATED.store(
+            RegisterWindowMessageW(w!("TaskbarCreated")),
+            Ordering::Relaxed,
+        );
+        let instance = GetModuleHandleW(null());
+        RegisterClassW(&WNDCLASSW {
+            lpfnWndProc: Some(window_proc),
+            hInstance: instance,
+            lpszClassName: w!("Pinkpoint"),
+            ..Default::default()
+        });
+        CreateWindowExW(
+            0,
+            w!("Pinkpoint"),
+            w!("Pinkpoint"),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            null_mut(),
+            null_mut(),
+            instance,
+            null(),
+        )
+    }
+}
+
+/// Sleeps until something happens. Only while a game overlay is active, it wakes once per frame.
+fn message_loop() {
+    let mut message = MSG::default();
+    loop {
+        // SAFETY: `message` is valid for every call.
+        unsafe {
+            if with_app(|app| app.overlay_wanted()) == Some(true) {
+                while PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    if message.message == WM_QUIT {
+                        return;
+                    }
+                    TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
+                with_app(|app| {
+                    if app.overlay_wanted() {
+                        app.overlay.follow();
+                    }
+                });
+                // Waits for the next screen refresh.
+                if DwmFlush() < 0 {
+                    Sleep(8);
+                }
+            } else {
+                with_app(|app| app.overlay.hide());
+                if GetMessageW(&mut message, null_mut(), 0, 0) <= 0 {
+                    return;
+                }
+                TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+        }
+    }
+}
+
+fn apply_system_cursors() {
+    match with_app(|app| (app.config.enabled, app.config.colour)) {
+        Some((true, colour)) => system::apply(colour),
+        Some((false, _)) => system::restore(),
+        None => {}
+    }
+}
+
+fn foreground_changed() {
+    // SAFETY: takes no parameters.
+    let exe = shell::exe_of(unsafe { GetForegroundWindow() });
+    with_app(|app| match exe {
+        Some(exe) if !is_shell(&exe) => {
+            app.last_app = Some(exe);
+            app.in_front = true;
+        }
+        _ => app.in_front = false,
+    });
+}
+
+/// The taskbar comes to the front when the user opens our menu, so it is never "the last app".
+fn is_shell(exe: &str) -> bool {
+    ["explorer.exe", "pinkpoint.exe", "ShellExperienceHost.exe"]
+        .iter()
+        .any(|name| name.eq_ignore_ascii_case(exe))
+}
+
+unsafe extern "system" fn on_foreground(
+    _: HWINEVENTHOOK,
+    _: u32,
+    _: HWND,
+    _: i32,
+    _: i32,
+    _: u32,
+    _: u32,
+) {
+    foreground_changed();
+}
+
+fn change_config(change: impl FnOnce(&mut Config)) {
+    let config = with_app(|app| {
+        change(&mut app.config);
+        let (image, colour) = (app.config.shape.image(), app.config.colour);
+        app.overlay.set_image(image, colour);
+        app.config.clone()
+    });
+    if let Some(config) = config {
+        shell::save_config(&config);
+    }
+    apply_system_cursors();
+}
+
+fn command(window: HWND, id: usize) {
+    match id {
+        tray::ID_ENABLED => change_config(|config| config.enabled = !config.enabled),
+        tray::ID_GAME => {
+            if let Some(app) = with_app(|app| app.last_app.clone()).flatten() {
+                change_config(|config| config.toggle_game(&app));
+            }
+        }
+        tray::ID_AUTOSTART => shell::set_starts_with_windows(!shell::starts_with_windows()),
+        // SAFETY: `window` is our own.
+        tray::ID_EXIT => unsafe {
+            DestroyWindow(window);
+        },
+        _ => {
+            let colour = Colour::ALL.get(id.wrapping_sub(tray::ID_COLOUR));
+            let shape = Shape::ALL.get(id.wrapping_sub(tray::ID_SHAPE));
+            if let Some(&colour) = colour {
+                change_config(|config| config.colour = colour);
+            } else if let Some(&shape) = shape {
+                change_config(|config| config.shape = shape);
+            }
+        }
+    }
+}
+
+unsafe extern "system" fn window_proc(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match message {
+        tray::WM_TRAY if matches!(lparam as u32, WM_RBUTTONUP | WM_LBUTTONUP) => {
+            if let Some((config, last_app)) =
+                with_app(|app| (app.config.clone(), app.last_app.clone()))
+            {
+                tray::show_menu(window, &config, last_app.as_deref());
+            }
+        }
+        WM_COMMAND => command(window, wparam & 0xffff),
+        WM_HOTKEY => command(window, tray::ID_ENABLED),
+        // Windows reloads its own cursors after these, so put ours back.
+        WM_DISPLAYCHANGE => apply_system_cursors(),
+        WM_SETTINGCHANGE if wparam == SPI_SETCURSORS as usize => apply_system_cursors(),
+        WM_ENDSESSION if wparam != 0 => system::restore(),
+        WM_DESTROY => {
+            tray::remove(window);
+            // SAFETY: ends the message loop.
+            unsafe { PostQuitMessage(0) };
+        }
+        _ if message == TASKBAR_CREATED.load(Ordering::Relaxed) => tray::add(window),
+        // SAFETY: passes the parameters on unchanged.
+        _ => return unsafe { DefWindowProcW(window, message, wparam, lparam) },
+    }
+    0
+}

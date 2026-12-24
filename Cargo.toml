@@ -1,0 +1,41 @@
+[package]
+name = "pinkpoint"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Tiny Windows app that makes your mouse cursor big and pink (or yellow, or blue)"
+repository = "https://github.com/wouternijenhuis/pinkpoint"
+publish = false
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+resvg = { version = "0.51", default-features = false }
+winresource = "0.1"
+
+[dev-dependencies]
+resvg = { version = "0.51", default-features = false }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.101", features = ["Win32_System_Threading"] }
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

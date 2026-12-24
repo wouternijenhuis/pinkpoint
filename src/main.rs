@@ -1,0 +1,24 @@
+#![windows_subsystem = "windows"]
+
+#[cfg(windows)]
+mod app;
+#[cfg(windows)]
+mod gdi;
+#[cfg(windows)]
+mod overlay;
+#[cfg(windows)]
+mod shell;
+#[cfg(windows)]
+mod system;
+#[cfg(windows)]
+mod tray;
+
+#[cfg(windows)]
+fn main() {
+    app::run();
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("Pinkpoint runs on Windows only.");
+}
