@@ -11,6 +11,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     SelectObject,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::Magnification::{MagInitialize, MagShowSystemCursor};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CURSOR_SHOWING, CURSORINFO, CreateWindowExW, DefWindowProcW, GetCursorInfo, HCURSOR,
     HWND_TOPMOST, RegisterClassW, SW_HIDE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_SHOWWINDOW,
@@ -27,8 +28,17 @@ pub struct Overlay {
     system_cursors: [HCURSOR; 14],
 }
 
+/// Shows or hides the real cursor on screen. The game still controls it as usual, and
+/// `GetCursorInfo` keeps reporting what the game wants.
+pub fn show_real_cursor(show: bool) {
+    // SAFETY: takes a plain flag.
+    unsafe { MagShowSystemCursor(show.into()) };
+}
+
 impl Overlay {
     pub fn new() -> Self {
+        // SAFETY: needed once before `show_real_cursor`. Lasts until the process ends.
+        unsafe { MagInitialize() };
         let class = w!("PinkpointOverlay");
         // SAFETY: the class name is static and the window procedure is the default one.
         let window = unsafe {
@@ -119,7 +129,7 @@ impl Overlay {
         );
         if self.shown_at != Some(position) {
             // SAFETY: moves our own window.
-            unsafe {
+            let moved = unsafe {
                 SetWindowPos(
                     self.window,
                     HWND_TOPMOST,
@@ -130,12 +140,20 @@ impl Overlay {
                     SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
                 )
             };
-            self.shown_at = Some(position);
+            if moved == 0 {
+                self.hide();
+                return;
+            }
+            // Only once ours is on screen, so there is always a cursor to see.
+            if self.shown_at.replace(position).is_none() {
+                show_real_cursor(false);
+            }
         }
     }
 
     pub fn hide(&mut self) {
         if self.shown_at.take().is_some() {
+            show_real_cursor(true);
             // SAFETY: hides our own window.
             unsafe { ShowWindow(self.window, SW_HIDE) };
         }

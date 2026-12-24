@@ -26,12 +26,12 @@ Other games, League of Legends included, set their own cursor. For those, Pinkpo
 
 The overlay has limits:
 
-- The game must run in borderless or windowed mode.
+- The game must run in borderless or windowed mode. In League: `Esc`, **Video**, **Window Mode**, **Borderless**.
 - It trails the real cursor by about a frame.
-- The game's own cursor stays underneath, and its edges may show.
+- While it shows, the game's own cursor is hidden through the Windows Magnification API.
 - It cannot see when the game changes its cursor, for example over an enemy. Pick Point, Attack or Target in the menu and it keeps that shape.
 
-**Anti-cheat:** Pinkpoint does not inject code, open the game's process, or change game files. I found no statement from Riot that allows or forbids cursor overlays, so using one is your own call. It has not been tested in League yet.
+**Anti-cheat:** Pinkpoint does not inject code, open the game's process, or change game files. I found no statement from Riot that allows or forbids cursor overlays, so using one is your own call.
 
 Windows can scale cursors itself. They are exactly 48 pixels at the default mouse pointer size and 100% display scaling. Other settings have not been tested.
 
@@ -44,6 +44,8 @@ cargo build --release
 ```
 
 `cargo test --lib` runs the quick tests. `cargo test --release --test smoke -- --ignored` drives the real app and takes over your mouse for about 15 seconds.
+
+While you work on it, `.\scripts\dev.ps1` rebuilds and restarts the app after every change.
 
 The artwork is in `assets/` as grey SVG files, and the app adds the colour. After changing it, redraw the picture above with `cargo run --example contact_sheet docs/cursors.png`.
 

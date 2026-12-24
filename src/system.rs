@@ -1,6 +1,6 @@
 //! Replaces the standard Windows cursors, and puts them back.
 
-use crate::gdi;
+use crate::{gdi, overlay};
 use pinkpoint::art::{self, Colour, Image};
 use std::ptr::null_mut;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -37,8 +37,9 @@ pub fn apply(colour: Colour) {
     }
 }
 
-/// Reloads the user's own cursors from their Windows settings.
+/// Reloads the user's own cursors from their Windows settings and makes sure one is visible.
 pub fn restore() {
+    overlay::show_real_cursor(true);
     // SAFETY: this action takes no parameters.
     unsafe { SystemParametersInfoW(SPI_SETCURSORS, 0, null_mut(), 0) };
 }
