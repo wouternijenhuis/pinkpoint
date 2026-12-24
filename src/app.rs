@@ -1,9 +1,11 @@
 //! Ties everything together: one hidden window, one thread, one message loop.
 
+use crate::companion::{Companion, View, WM_COMPANION};
 use crate::overlay::Overlay;
+use crate::panel::{self, Place, Row, WM_PANEL};
 use crate::{shell, system, tray};
 use pinkpoint::art::Colour;
-use pinkpoint::config::{Config, Shape};
+use pinkpoint::config::{Config, LEAGUE, Shape};
 use std::cell::RefCell;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -28,6 +30,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 use windows_sys::w;
 
+/// The window of the League client, outside the game itself.
+const LEAGUE_CLIENT: &str = "LeagueClientUx.exe";
+
 struct App {
     config: Config,
     overlay: Overlay,
@@ -37,6 +42,10 @@ struct App {
     in_front: bool,
     /// The window that `last_app` and `in_front` were worked out from.
     front_window: HWND,
+    /// `None` until the main window exists.
+    companion: Option<Companion>,
+    /// What the panel shows, so that a click means what the user saw.
+    view: View,
 }
 
 impl App {
@@ -48,6 +57,39 @@ impl App {
                 .last_app
                 .as_ref()
                 .is_some_and(|app| self.config.has_game(app))
+    }
+
+    /// The panel belongs to League and is only there while League is in front.
+    fn panel(&self) -> (Vec<Row>, Place) {
+        let in_front = |exe: &str| {
+            self.in_front
+                && self
+                    .last_app
+                    .as_ref()
+                    .is_some_and(|app| app.eq_ignore_ascii_case(exe))
+        };
+        match &self.view {
+            View::Runes {
+                champion,
+                pages,
+                note,
+                ..
+            } if in_front(LEAGUE_CLIENT) => {
+                let mut rows = vec![Row::Title(format!("Riot's runes for {champion}"))];
+                rows.extend(
+                    pages
+                        .iter()
+                        .map(|page| Row::Button(page.title.clone(), page.detail.clone())),
+                );
+                rows.push(Row::Text(note.unwrap_or("Click a page to use it").into()));
+                (rows, Place::Beside)
+            }
+            View::Game(game) if in_front(LEAGUE) => (
+                game.lines.iter().cloned().map(Row::Text).collect(),
+                Place::Inside,
+            ),
+            _ => (Vec::new(), Place::Inside),
+        }
     }
 }
 
@@ -82,9 +124,13 @@ pub fn run() {
         last_app: None,
         in_front: false,
         front_window: null_mut(),
+        companion: None,
+        view: View::Nothing,
     }));
 
     let window = create_window();
+    panel::create(window);
+    with_app(|app| app.companion = Some(Companion::new(window, app.config.companion)));
     tray::add(window);
     shell::refresh_start_entry();
     apply_system_cursors();
@@ -215,6 +261,23 @@ fn foreground_changed() {
     if changed == Some(true) {
         apply_system_cursors();
     }
+    update_panel();
+}
+
+fn update_panel() {
+    if let Some(((rows, place), front_window)) = with_app(|app| (app.panel(), app.front_window)) {
+        panel::show(rows, front_window, place);
+    }
+}
+
+fn save_runes(button: usize) {
+    with_app(|app| {
+        if let (View::Runes { pages, .. }, Some(companion)) = (&app.view, &app.companion)
+            && let Some(page) = pages.get(button)
+        {
+            companion.save_runes(page.clone());
+        }
+    });
 }
 
 /// Parts of Windows that come to the front on the way to our menu are never "the last app".
@@ -269,6 +332,21 @@ fn command(window: HWND, id: usize) {
             }
         }
         tray::ID_AUTOSTART => shell::set_starts_with_windows(!shell::starts_with_windows()),
+        tray::ID_COMPANION => {
+            change_config(|config| config.companion = !config.companion);
+            with_app(|app| {
+                if let Some(companion) = &app.companion {
+                    companion.enable(app.config.companion);
+                }
+                app.view = View::Nothing;
+            });
+            update_panel();
+        }
+        tray::ID_LOLALYTICS => {
+            if let Some(url) = with_app(|app| app.view.url().map(str::to_owned)).flatten() {
+                shell::open_url(&url);
+            }
+        }
         // SAFETY: `window` is our own.
         tray::ID_EXIT => unsafe {
             DestroyWindow(window);
@@ -293,12 +371,22 @@ unsafe extern "system" fn window_proc(
 ) -> LRESULT {
     match message {
         tray::WM_TRAY if matches!(lparam as u32, WM_RBUTTONUP | WM_LBUTTONUP) => {
-            if let Some((config, last_app)) =
-                with_app(|app| (app.config.clone(), app.last_app.clone()))
-            {
-                tray::show_menu(window, &config, last_app.as_deref());
+            if let Some((config, last_app, matchup)) = with_app(|app| {
+                let matchup = app.view.url().is_some();
+                (app.config.clone(), app.last_app.clone(), matchup)
+            }) {
+                tray::show_menu(window, &config, last_app.as_deref(), matchup);
             }
         }
+        WM_COMPANION => {
+            with_app(|app| {
+                if let Some(companion) = &app.companion {
+                    app.view = companion.view();
+                }
+            });
+            update_panel();
+        }
+        WM_PANEL => save_runes(wparam),
         WM_COMMAND => command(window, wparam & 0xffff),
         WM_HOTKEY => command(window, tray::ID_ENABLED),
         // Windows reloads its own cursors after these, so put ours back.

@@ -3,9 +3,15 @@
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]
+mod companion;
+#[cfg(windows)]
 mod gdi;
 #[cfg(windows)]
+mod http;
+#[cfg(windows)]
 mod overlay;
+#[cfg(windows)]
+mod panel;
 #[cfg(windows)]
 mod shell;
 #[cfg(windows)]

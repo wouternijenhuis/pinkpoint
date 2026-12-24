@@ -2,4 +2,5 @@
 
 pub mod art;
 pub mod config;
+pub mod league;
 pub mod tint;

@@ -6,7 +6,7 @@ A tiny Windows app that makes your mouse cursor big and pink in games, so you st
 
 Left: over the ground, over an enemy, attack-move, and when you cannot attack. Right: the same while you target champions only.
 
-- One small exe. No installer, no settings window, no admin rights, no internet access.
+- One small exe. No installer, no settings window, no admin rights. It never goes online itself.
 - Every cursor is 64x64.
 - It sleeps until you need it.
 
@@ -39,6 +39,16 @@ The overlay has limits:
 
 Windows can scale cursors itself. They are exactly 64 pixels at the default mouse pointer size and 100% display scaling. Other settings have not been tested.
 
+## League companion
+
+Off by default. Click the pink icon and choose **League companion** to switch it on.
+
+- **Champion select:** a panel beside the League client shows the rune pages that Riot recommends for your champion and role. Click one to use it. Pinkpoint saves it as a page named "Pinkpoint" and leaves your other pages alone. If you have no room for a new page, nothing changes.
+- **In game:** a small panel shows your CS, KDA and gold, and when Dragon and Baron come back. The timers count from the kills that the game announces, on normal Summoner's Rift only. The mouse goes straight through the panel.
+- **Lolalytics:** while you have a champion, the menu can open its page in your browser, with your lane opponent once the game has started.
+
+It asks League itself, through the two services that the client and the game run on your own computer. Riot does not officially support other apps using the client's service, so a League update can break the rune panel.
+
 ## Build
 
 You need [Rust](https://rustup.rs) on Windows:
@@ -47,7 +57,7 @@ You need [Rust](https://rustup.rs) on Windows:
 cargo build --release
 ```
 
-`cargo test --lib` runs the quick tests. `cargo test --release --test smoke -- --ignored` drives the real app and takes over your mouse for about 15 seconds.
+`cargo test --lib` runs the quick tests. `cargo test --bin pinkpoint -- --ignored` draws the panels into `target/panel` and reads from a running League client. `cargo test --release --test smoke -- --ignored` drives the real app and takes over your mouse for about 15 seconds.
 
 While you work on it, `.\scripts\dev.ps1` rebuilds and restarts the app after every change.
 

@@ -2,7 +2,7 @@
 
 use pinkpoint::config::Config;
 use std::path::PathBuf;
-use std::ptr::null_mut;
+use std::ptr::{null, null_mut};
 use std::{env, fs};
 use windows_sys::Win32::Foundation::{CloseHandle, HWND, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -11,7 +11,8 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 use windows_sys::Win32::System::Registry::{
     HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+use windows_sys::Win32::UI::Shell::ShellExecuteW;
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, SW_SHOWNORMAL};
 use windows_sys::w;
 
 /// Text as Windows wants it: UTF-16 with a closing zero.
@@ -49,6 +50,21 @@ pub fn exe_of(window: HWND) -> Option<String> {
         CloseHandle(snapshot);
         found
     }
+}
+
+/// Opens a web page in the user's own browser.
+pub fn open_url(url: &str) {
+    // SAFETY: the address ends with a zero and outlives the call.
+    unsafe {
+        ShellExecuteW(
+            null_mut(),
+            w!("open"),
+            wide(url).as_ptr(),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        )
+    };
 }
 
 const RUN_KEY: *const u16 = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");

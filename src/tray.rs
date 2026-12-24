@@ -22,6 +22,8 @@ pub const ID_ENABLED: usize = 1;
 pub const ID_GAME: usize = 2;
 pub const ID_AUTOSTART: usize = 3;
 pub const ID_EXIT: usize = 4;
+pub const ID_COMPANION: usize = 5;
+pub const ID_LOLALYTICS: usize = 6;
 pub const ID_COLOUR: usize = 10;
 pub const ID_SHAPE: usize = 20;
 
@@ -60,8 +62,9 @@ pub fn remove(window: HWND) {
     unsafe { Shell_NotifyIconW(NIM_DELETE, &icon_data(window)) };
 }
 
-/// Shows the menu. The choice arrives later as WM_COMMAND.
-pub fn show_menu(window: HWND, config: &Config, last_app: Option<&str>) {
+/// Shows the menu. The choice arrives later as WM_COMMAND. `matchup` tells whether there is a
+/// champion to look up.
+pub fn show_menu(window: HWND, config: &Config, last_app: Option<&str>, matchup: bool) {
     // SAFETY: the menu is destroyed below, and AppendMenuW copies the text.
     unsafe {
         let menu = CreatePopupMenu();
@@ -91,6 +94,11 @@ pub fn show_menu(window: HWND, config: &Config, last_app: Option<&str>) {
             // A single & would underline the next letter instead of showing.
             let name = app.replace('&', "&&");
             item(ID_GAME, &format!("Use in {name}"), config.has_game(app));
+        }
+        line();
+        item(ID_COMPANION, "League companion", config.companion);
+        if matchup {
+            item(ID_LOLALYTICS, "Open matchup on Lolalytics", false);
         }
         line();
         item(

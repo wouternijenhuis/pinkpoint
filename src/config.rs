@@ -37,6 +37,8 @@ pub struct Config {
     pub enabled: bool,
     pub colour: Colour,
     pub shape: Shape,
+    /// Whether to show runes and game statistics for League.
+    pub companion: bool,
     /// File names of the games that get the overlay.
     pub games: Vec<String>,
 }
@@ -47,6 +49,7 @@ impl Default for Config {
             enabled: true,
             colour: Colour::Pink,
             shape: Shape::Point,
+            companion: false,
             games: vec![LEAGUE.to_owned()],
         }
     }
@@ -73,6 +76,7 @@ impl Config {
                         config.shape = shape;
                     }
                 }
+                "companion" => config.companion = value == "true",
                 "game" if !value.is_empty() && !config.has_game(value) => {
                     config.games.push(value.to_owned());
                 }
@@ -84,10 +88,11 @@ impl Config {
 
     pub fn to_text(&self) -> String {
         let mut text = format!(
-            "enabled={}\ncolour={}\nshape={}\n",
+            "enabled={}\ncolour={}\nshape={}\ncompanion={}\n",
             self.enabled,
             self.colour.name(),
-            self.shape.name()
+            self.shape.name(),
+            self.companion
         );
         for game in &self.games {
             text.push_str(&format!("game={game}\n"));
@@ -123,6 +128,7 @@ mod tests {
             enabled: false,
             colour: Colour::Blue,
             shape: Shape::Target,
+            companion: true,
             games: vec![LEAGUE.to_owned(), "Döta=2.exe".to_owned()],
         };
         assert_eq!(Config::parse(&config.to_text()), config);
@@ -141,6 +147,6 @@ mod tests {
         let config = Config::parse("colour=Mauve\nshape=\nnonsense\nfuture=1\ngame=\n");
         assert_eq!(config.colour, Colour::Pink);
         assert_eq!(config.shape, Shape::Point);
-        assert!(config.enabled && config.games.is_empty());
+        assert!(config.enabled && !config.companion && config.games.is_empty());
     }
 }
