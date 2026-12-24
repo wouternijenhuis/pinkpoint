@@ -3,7 +3,7 @@
 use pinkpoint::art::{ALL, Colour, SIZE};
 use resvg::tiny_skia::{ColorU8, Pixmap};
 
-const CELL: usize = 60;
+const CELL: usize = 76;
 const SCALE: usize = 2;
 const BACKGROUNDS: [[u8; 3]; 3] = [[245, 245, 245], [28, 30, 38], [74, 105, 52]];
 
