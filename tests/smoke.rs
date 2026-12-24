@@ -90,7 +90,7 @@ fn read_bitmap(bitmap: HBITMAP, width: i32, height: i32) -> Vec<u32> {
 }
 
 fn is_ours(cursor: &Cursor, image: &Image, colour: Colour) -> bool {
-    (cursor.width, cursor.height) == (48, 48)
+    (cursor.width, cursor.height) == (64, 64)
         && cursor.hotspot == (image.hotspot.0 as u32, image.hotspot.1 as u32)
         && cursor.pixels == image.pixels(colour)
 }
@@ -124,25 +124,32 @@ unsafe extern "system" fn game_proc(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
     unsafe { DefWindowProcW(w, m, wp, lp) }
 }
 
-/// A borderless window with its own cursor, like a game.
-fn fake_game() -> HWND {
-    unsafe {
-        let instance = GetModuleHandleW(null());
-        let (and, xor) = ([0xffu8; 128], [0u8; 128]);
-        let own_cursor = CreateCursor(
-            instance,
-            0,
-            0,
+/// A black 32x32 cursor, which is not one of the standard ones.
+fn game_cursor(hotspot: i32) -> HCURSOR {
+    let (and, xor) = ([0xffu8; 128], [0u8; 128]);
+    let cursor = unsafe {
+        CreateCursor(
+            GetModuleHandleW(null()),
+            hotspot,
+            hotspot,
             32,
             32,
             and.as_ptr().cast(),
             xor.as_ptr().cast(),
-        );
-        assert!(!own_cursor.is_null());
+        )
+    };
+    assert!(!cursor.is_null());
+    cursor
+}
+
+/// A borderless window with its own cursor, like a game.
+fn fake_game() -> HWND {
+    unsafe {
+        let instance = GetModuleHandleW(null());
         RegisterClassW(&WNDCLASSW {
             lpfnWndProc: Some(game_proc),
             hInstance: instance,
-            hCursor: own_cursor,
+            hCursor: game_cursor(0),
             hbrBackground: GetStockObject(GRAY_BRUSH),
             lpszClassName: w!("FakeGame"),
             ..mem::zeroed()
@@ -182,8 +189,8 @@ fn overlay_offset(overlay: HWND) -> Option<(i32, i32)> {
         let (mut rect, mut mouse): (RECT, POINT) = mem::zeroed();
         GetCursorPos(&mut mouse);
         GetWindowRect(overlay, &mut rect);
-        assert_eq!(rect.right - rect.left, 48);
-        assert_eq!(rect.bottom - rect.top, 48);
+        assert_eq!(rect.right - rect.left, 64);
+        assert_eq!(rect.bottom - rect.top, 64);
         (IsWindowVisible(overlay) != 0).then_some((mouse.x - rect.left, mouse.y - rect.top))
     }
 }
@@ -241,21 +248,22 @@ fn the_app_works_on_a_real_desktop() {
     let ids = [IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_SIZENS];
     let before = ids.map(system_cursor);
 
-    // System cursors.
     let mut app = Running(
         Command::new(env!("CARGO_BIN_EXE_pinkpoint"))
             .env("APPDATA", &appdata)
             .spawn()
             .unwrap(),
     );
-    wait_for("arrow becomes a pink 48x48 pointer", || {
-        is_ours(&system_cursor(IDC_ARROW), &art::POINT, Colour::Pink)
-    });
-    assert!(is_ours(&system_cursor(IDC_HAND), &art::LINK, Colour::Pink));
-    assert!(is_ours(&system_cursor(IDC_IBEAM), &art::TEXT, Colour::Pink));
-    let window = unsafe { FindWindowW(w!("Pinkpoint"), null()) };
-    let overlay = unsafe { FindWindowW(w!("PinkpointOverlay"), null()) };
-    assert!(!window.is_null() && !overlay.is_null());
+    let find = |class: PCWSTR| unsafe { FindWindowW(class, null()) };
+    wait_for("app starts", || !find(w!("Pinkpoint")).is_null());
+    let window = find(w!("Pinkpoint"));
+    let overlay = find(w!("PinkpointOverlay"));
+    assert!(!overlay.is_null());
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(
+        ids.map(system_cursor) == before,
+        "cursors changed outside a game"
+    );
     let choose = |id: usize| unsafe {
         assert_ne!(PostMessageW(window, WM_COMMAND, id, 0), 0);
     };
@@ -267,6 +275,11 @@ fn the_app_works_on_a_real_desktop() {
     mouse_input(MOUSEEVENTF_MOVE, 1);
     wait_for("test window is in front", || unsafe {
         GetForegroundWindow() == game
+    });
+    wait_for("standard cursors become pink and 64x64", || {
+        is_ours(&system_cursor(IDC_ARROW), &art::POINT, Colour::Pink)
+            && is_ours(&system_cursor(IDC_HAND), &art::LINK, Colour::Pink)
+            && is_ours(&system_cursor(IDC_IBEAM), &art::TEXT, Colour::Pink)
     });
     wait_for("overlay sits on the mouse", || {
         overlay_offset(overlay) == Some(art::POINT.hotspot)
@@ -303,6 +316,16 @@ fn the_app_works_on_a_real_desktop() {
     std::thread::sleep(Duration::from_secs(5));
     println!("overlay CPU over 5 s: {:?}", cpu_time(&app.0) - start);
 
+    // The game changes its own cursor.
+    for (what, hotspot, image) in [
+        ("overlay becomes a target", 16, &art::TARGET),
+        ("overlay becomes a pointer again", 0, &art::POINT),
+    ] {
+        unsafe { SetClassLongPtrW(game, GCLP_HCURSOR, game_cursor(hotspot) as isize) };
+        mouse_input(MOUSEEVENTF_MOVE, 1);
+        wait_for(what, || overlay_offset(overlay) == Some(image.hotspot));
+    }
+
     // Menu choices.
     choose(ID_YELLOW);
     choose(ID_TARGET);
@@ -327,8 +350,8 @@ fn the_app_works_on_a_real_desktop() {
 
     // Leaving the game.
     unsafe { DestroyWindow(game) };
-    wait_for("overlay hides when the game closes", || {
-        overlay_offset(overlay).is_none()
+    wait_for("closing the game restores the cursors", || {
+        overlay_offset(overlay).is_none() && ids.map(system_cursor) == before
     });
     std::thread::sleep(Duration::from_millis(500));
     let start = cpu_time(&app.0);

@@ -6,7 +6,7 @@ use std::{env, fs, path::PathBuf};
 #[path = "src/tint.rs"]
 mod tint;
 
-const SIZE: u32 = 48;
+const SIZE: u32 = 64;
 
 /// Name, source file and clockwise rotation.
 const IMAGES: [(&str, &str, f32); 12] = [

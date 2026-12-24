@@ -1,11 +1,11 @@
 # Pinkpoint
 
-A tiny Windows app that makes your mouse cursor big and pink, so you stop losing it in the middle of a fight. Yellow and blue are there too.
+A tiny Windows app that makes your mouse cursor big and pink in games, so you stop losing it in the middle of a fight. Outside your games, Windows keeps its normal cursors. Yellow and blue are there too.
 
 ![All cursors in pink, yellow and blue](docs/cursors.png)
 
 - One small exe. No installer, no settings window, no admin rights, no internet access.
-- Every cursor is 48x48.
+- Every cursor is 64x64.
 - It sleeps until you need it.
 
 ## Use it
@@ -16,24 +16,26 @@ A tiny Windows app that makes your mouse cursor big and pink, so you stop losing
 
 The exe is not signed, so Windows may show a SmartScreen warning. The release page lists its SHA-256 checksum.
 
-Exiting puts your own cursors back. If the app was killed and the pink stays, start it and choose **Exit**.
+Leaving the game or exiting puts your own cursors back. If the app was killed and the pink stays, start it and choose **Exit**.
 
 ## Games
 
+Pinkpoint only works in the games on its list. League of Legends is on it from the start. To add another game, open it, switch back to the desktop, click the pink icon and choose **Use in ...**.
+
 Some games use the standard Windows cursors. Those turn pink with no extra delay.
 
-Other games, League of Legends included, set their own cursor. For those, Pinkpoint draws its cursor on top in a separate window that ignores the mouse. League is on the list from the start. To add another game, open it, switch back to the desktop, click the pink icon and choose **Use in ...**.
+Other games, League included, set their own cursor. For those, Pinkpoint draws its cursor on top in a separate window that ignores the mouse. It follows League's own changes: a sword over enemies, a "no" sign when you cannot attack, a circle for attack-move, and the opposite colour while you target champions only.
 
 The overlay has limits:
 
-- The game must run in borderless or windowed mode.
+- The game must run in borderless or windowed mode. In exclusive fullscreen you may see no cursor at all. In League: `Esc`, **Video**, **Window Mode**, **Borderless**.
 - It trails the real cursor by about a frame.
-- The game's own cursor stays underneath, and its edges may show.
-- It cannot see when the game changes its cursor, for example over an enemy. Pick Point, Attack or Target in the menu and it keeps that shape.
+- While it shows, the game's own cursor is hidden through the Windows Magnification API.
+- It recognises League's cursors by how they look. In other games it may miss a change or pick the wrong shape. The shape you pick in the menu is used for the game's normal cursor.
 
-**Anti-cheat:** Pinkpoint does not inject code, open the game's process, or change game files. I found no statement from Riot that allows or forbids cursor overlays, so using one is your own call. It has not been tested in League yet.
+**Anti-cheat:** Pinkpoint does not inject code, open the game's process, or change game files. I found no statement from Riot that allows or forbids cursor overlays, so using one is your own call.
 
-Windows can scale cursors itself. They are exactly 48 pixels at the default mouse pointer size and 100% display scaling. Other settings have not been tested.
+Windows can scale cursors itself. They are exactly 64 pixels at the default mouse pointer size and 100% display scaling. Other settings have not been tested.
 
 ## Build
 
@@ -44,6 +46,8 @@ cargo build --release
 ```
 
 `cargo test --lib` runs the quick tests. `cargo test --release --test smoke -- --ignored` drives the real app and takes over your mouse for about 15 seconds.
+
+While you work on it, `.\scripts\dev.ps1` rebuilds and restarts the app after every change.
 
 The artwork is in `assets/` as grey SVG files, and the app adds the colour. After changing it, redraw the picture above with `cargo run --example contact_sheet docs/cursors.png`.
 

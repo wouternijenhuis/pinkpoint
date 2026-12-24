@@ -40,7 +40,8 @@ struct App {
 }
 
 impl App {
-    fn overlay_wanted(&self) -> bool {
+    /// Whether a game from the list is in front. Outside those, Windows keeps its own cursors.
+    fn game_active(&self) -> bool {
         self.config.enabled
             && self.in_front
             && self
@@ -74,8 +75,7 @@ pub fn run() {
     std::panic::set_hook(Box::new(|_| system::restore()));
 
     let config = shell::load_config();
-    let mut overlay = Overlay::new();
-    overlay.set_image(config.shape.image(), config.colour);
+    let overlay = Overlay::new(config.shape, config.colour);
     APP.set(Some(App {
         config,
         overlay,
@@ -150,7 +150,7 @@ fn message_loop() {
     loop {
         // SAFETY: `message` is valid for every call.
         unsafe {
-            if with_app(|app| app.overlay_wanted()) == Some(true) {
+            if with_app(|app| app.game_active()) == Some(true) {
                 while PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE) != 0 {
                     if message.message == WM_QUIT {
                         return;
@@ -163,7 +163,7 @@ fn message_loop() {
                     foreground_changed();
                 }
                 with_app(|app| {
-                    if app.overlay_wanted() {
+                    if app.game_active() {
                         app.overlay.follow();
                     }
                 });
@@ -186,9 +186,12 @@ fn message_loop() {
 }
 
 fn apply_system_cursors() {
-    match with_app(|app| (app.config.enabled, app.config.colour)) {
+    match with_app(|app| (app.game_active(), app.config.colour)) {
         Some((true, colour)) => system::apply(colour),
-        Some((false, _)) => system::restore(),
+        Some((false, _)) => {
+            with_app(|app| app.overlay.hide());
+            system::restore();
+        }
         None => {}
     }
 }
@@ -197,7 +200,8 @@ fn foreground_changed() {
     // SAFETY: takes no parameters.
     let front_window = unsafe { GetForegroundWindow() };
     let exe = shell::exe_of(front_window);
-    with_app(|app| {
+    let changed = with_app(|app| {
+        let was_active = app.game_active();
         app.front_window = front_window;
         match exe {
             Some(exe) if !is_shell(&exe) => {
@@ -206,7 +210,11 @@ fn foreground_changed() {
             }
             _ => app.in_front = false,
         }
+        app.game_active() != was_active
     });
+    if changed == Some(true) {
+        apply_system_cursors();
+    }
 }
 
 /// Parts of Windows that come to the front on the way to our menu are never "the last app".
@@ -243,8 +251,7 @@ unsafe extern "system" fn on_foreground(
 fn change_config(change: impl FnOnce(&mut Config)) {
     let config = with_app(|app| {
         change(&mut app.config);
-        let (image, colour) = (app.config.shape.image(), app.config.colour);
-        app.overlay.set_image(image, colour);
+        app.overlay.set_style(app.config.shape, app.config.colour);
         app.config.clone()
     });
     if let Some(config) = config {

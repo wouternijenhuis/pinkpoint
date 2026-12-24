@@ -14,4 +14,4 @@ pub fn tint(grey: u8, colour: [u8; 3]) -> [u8; 3] {
     })
 }
 
-pub const PINK: [u8; 3] = [255, 45, 160];
+pub const PINK: [u8; 3] = [255, 100, 190];
