@@ -156,7 +156,11 @@ pub fn show(rows: Vec<Row>, anchor: HWND, place: Place) {
         );
         let dpi = GetDpiForWindow(window) as i32;
         let scaled = |value: i32| value * dpi / 96;
-        let width = scaled(if clickable { 430 } else { 160 });
+        let width = scaled(match place {
+            Place::Inside => 160,
+            Place::Beside if clickable => 430,
+            Place::Beside => 260,
+        });
         let height = scaled(2 * PADDING + rows.iter().map(Row::height).sum::<i32>());
         let gap = scaled(GAP);
         let (x, y) = match place {
@@ -337,8 +341,8 @@ mod tests {
     use windows_sys::Win32::UI::WindowsAndMessaging::GetDesktopWindow;
 
     /// Draws the panel into `target/panel` as a `.ppm` picture and returns its size.
-    fn picture(name: &str, rows: Vec<Row>) -> (i32, i32) {
-        show(rows, unsafe { GetDesktopWindow() }, Place::Inside);
+    fn picture(name: &str, place: Place, rows: Vec<Row>) -> (i32, i32) {
+        show(rows, unsafe { GetDesktopWindow() }, place);
         let window = PANEL.with_borrow(|panel| panel.as_ref().unwrap().window);
         unsafe {
             let mut area = RECT::default();
@@ -366,8 +370,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "briefly shows two panels on the desktop"]
-    fn draws_both_panels() {
+    #[ignore = "briefly shows three panels on the desktop"]
+    fn draws_every_panel() {
         create(null_mut());
         let button = |title: &str| {
             Row::Button(
@@ -377,6 +381,7 @@ mod tests {
         };
         let runes = picture(
             "runes",
+            Place::Beside,
             vec![
                 Row::Title("Riot's runes for Malphite".into()),
                 button("Grasp of the Undying + Sorcery"),
@@ -391,8 +396,20 @@ mod tests {
             "Dragon 4:32",
             "Baron is up",
         ];
-        let game = picture("game", lines.map(|line| Row::Text(line.into())).to_vec());
-        assert!(runes.0 > game.0 && game.1 > 0);
+        let status = picture(
+            "status",
+            Place::Beside,
+            vec![
+                Row::Title("Companion is on".into()),
+                Row::Text("Runes appear in champion select".into()),
+            ],
+        );
+        let game = picture(
+            "game",
+            Place::Inside,
+            lines.map(|line| Row::Text(line.into())).to_vec(),
+        );
+        assert!(runes.0 > status.0 && status.0 > game.0 && game.1 > 0);
         show(Vec::new(), null_mut(), Place::Inside);
     }
 }

@@ -22,6 +22,8 @@ const LIVE_PORT: u16 = 2999;
 pub enum View {
     #[default]
     Nothing,
+    /// Connected to the League client, with nothing to choose or count yet.
+    Waiting(&'static str),
     Runes {
         champion: String,
         pages: Vec<RunePage>,
@@ -35,7 +37,7 @@ pub enum View {
 impl View {
     pub fn url(&self) -> Option<&str> {
         match self {
-            Self::Nothing => None,
+            Self::Nothing | Self::Waiting(_) => None,
             Self::Runes { url, .. } => url.as_deref(),
             Self::Game(game) => game.url.as_deref(),
         }
@@ -175,15 +177,17 @@ impl League {
         }
         let phase = self.get("/lol-gameflow/v1/gameflow-phase");
         match phase.as_ref().and_then(Value::as_str) {
-            Some("ChampSelect") => self.runes().unwrap_or_default(),
+            Some("ChampSelect") => self
+                .runes()
+                .unwrap_or(View::Waiting("Pick a champion to see runes")),
             // Without an answer the client may be closed while a game is still running.
             Some("InProgress" | "Reconnect") | None => {
                 self.pick = None;
                 self.game().map_or(View::Nothing, View::Game)
             }
-            _ => {
+            Some(_) => {
                 self.pick = None;
-                View::Nothing
+                View::Waiting("Runes appear in champion select")
             }
         }
     }

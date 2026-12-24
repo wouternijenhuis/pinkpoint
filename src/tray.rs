@@ -7,7 +7,8 @@ use std::ptr::null;
 use windows_sys::Win32::Foundation::{HWND, POINT};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
+    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+    Shell_NotifyIconW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, GetSystemMetrics, IMAGE_ICON,
@@ -55,6 +56,23 @@ pub fn add(window: HWND) {
         );
         Shell_NotifyIconW(NIM_ADD, &data);
     }
+}
+
+/// Shows a Windows notification from our icon.
+pub fn notify(window: HWND, title: &str, text: &str) {
+    let mut data = icon_data(window);
+    data.uFlags = NIF_INFO;
+    // Both fields start out as zeros, so leaving the last one alone ends the text.
+    let copy = |field: &mut [u16], text: &str| {
+        let room = field.len() - 1;
+        for (to, from) in field[..room].iter_mut().zip(text.encode_utf16()) {
+            *to = from;
+        }
+    };
+    copy(&mut data.szInfoTitle, title);
+    copy(&mut data.szInfo, text);
+    // SAFETY: `data` outlives the call.
+    unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
 }
 
 pub fn remove(window: HWND) {

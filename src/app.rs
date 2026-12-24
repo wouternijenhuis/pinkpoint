@@ -84,6 +84,13 @@ impl App {
                 rows.push(Row::Text(note.unwrap_or("Click a page to use it").into()));
                 (rows, Place::Beside)
             }
+            View::Waiting(text) if in_front(LEAGUE_CLIENT) => (
+                vec![
+                    Row::Title("Companion is on".into()),
+                    Row::Text((*text).into()),
+                ],
+                Place::Beside,
+            ),
             View::Game(game) if in_front(LEAGUE) => (
                 game.lines.iter().cloned().map(Row::Text).collect(),
                 Place::Inside,
@@ -341,6 +348,14 @@ fn command(window: HWND, id: usize) {
                 app.view = View::Nothing;
             });
             update_panel();
+            if with_app(|app| app.config.companion) == Some(true) {
+                tray::notify(
+                    window,
+                    "League companion is on",
+                    "Runes appear beside the League client in champion select. \
+                     Your numbers appear during a game.",
+                );
+            }
         }
         tray::ID_LOLALYTICS => {
             if let Some(url) = with_app(|app| app.view.url().map(str::to_owned)).flatten() {

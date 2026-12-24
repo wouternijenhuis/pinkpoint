@@ -41,7 +41,7 @@ Windows can scale cursors itself. They are exactly 64 pixels at the default mous
 
 ## League companion
 
-Off by default. Click the pink icon and choose **League companion** to switch it on.
+Off by default. Click the pink icon and choose **League companion** to switch it on. While the League client is in front, a small panel beside it shows that it is connected.
 
 - **Champion select:** a panel beside the League client shows the rune pages that Riot recommends for your champion and role. Click one to use it. Pinkpoint saves it as a page named "Pinkpoint" and leaves your other pages alone. If you have no room for a new page, nothing changes.
 - **In game:** a small panel shows your CS, KDA and gold, and when Dragon and Baron come back. The timers count from the kills that the game announces, on normal Summoner's Rift only. The mouse goes straight through the panel.
