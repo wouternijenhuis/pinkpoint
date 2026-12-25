@@ -739,7 +739,10 @@ unsafe extern "system" fn window_proc(
                 if let Some(companion) = &app.companion {
                     app.view = companion.view();
                     // A game that does not answer for a moment is not over.
-                    if matches!(app.view, View::Waiting { .. } | View::Draft { .. }) {
+                    if matches!(
+                        app.view,
+                        View::Waiting { .. } | View::Draft { .. } | View::Loading { .. }
+                    ) {
                         app.hidden = Default::default();
                     }
                 }

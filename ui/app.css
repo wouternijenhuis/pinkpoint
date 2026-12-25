@@ -159,6 +159,8 @@ input[role="switch"]:checked::before { background: var(--on-pink); transform: tr
 .lines { display: grid; gap: 8px; }
 .lines > li { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .lines > li > .grow, .grow { flex: 1; min-width: 0; }
+.ideas > li { align-items: start; }
+.ideas .grow { display: grid; gap: 2px; }
 
 /* Tables */
 table { border-collapse: collapse; width: 100%; }

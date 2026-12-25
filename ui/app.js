@@ -140,7 +140,7 @@ async function look() {
   const live = await api("live");
   if (!live) return;
   const over = app.live?.kind === "game" && live.kind !== "game";
-  const began = ["draft", "game"].includes(live.kind) && app.live?.kind !== live.kind;
+  const began = ["draft", "loading", "game"].includes(live.kind) && app.live?.kind !== live.kind;
   app.live = live;
   now.follow(live);
   drawRail();

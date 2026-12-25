@@ -24,13 +24,15 @@ There are two products, because Riot wants one registration per project and does
 
 **Description**
 
-> Pinkpoint is a free, open-source Windows app for League of Legends players. It makes the mouse cursor larger, and it has an optional companion that is off until the player switches it on. The companion shows the player's own matches, rank history and champion results, helps in champion select with Riot's own recommended runes, and shows small panels during a game.
+> Pinkpoint is a free, open-source Windows app for League of Legends players. It makes the mouse cursor larger, and it has an optional companion that is off until the player switches it on. The companion shows the player's own matches, rank history and champion results, helps in champion select with Riot's own recommended runes and several ideas for picks and bans, and shows small panels during a game.
 >
 > It has no ads, no account, no server and no payments. All data stays on the player's PC. It does not use a Riot API key. It reads the League Client API and the Live Client Data API on the same PC. It does not read the game's memory, inject code or change game files.
 >
 > After a click on a player in a finished match it shows the rank and recent matches of that player, as far as the client shows them. A button opens the page of the player's champion and lane opponent on Lolalytics in the browser.
 >
 > The download contains no win rates. A separate program in the repository can count them from ranked and ARAM matches with a user's own personal key. If a user puts it beside the app, the app can start and stop it and shows its file. A user can also open the file of a friend. Augments and Arena items are not counted.
+>
+> The ideas for picks and bans always give a choice of several champions with reasons, or nothing, from the player's own results and totals per champion. The app guesses the role of each enemy champion from where that champion is usually played. It uses only champions, never who the other players are.
 >
 > It changes something in the client only after a click: runes, summoner spells, item sets, a bench swap in ARAM, and the answer to a found match. It never picks, bans or accepts by itself. It does not show names that League hides.
 >
@@ -49,6 +51,7 @@ There are two products, because Riot wants one registration per project and does
 | `GET /lol-lobby/v2/lobby` | Who is in the lobby |
 | `GET /lol-matchmaking/v1/ready-check`, `POST .../accept`, `POST .../decline` | Shows a found match, and answers after a click |
 | `GET /lol-champ-select/v1/session` | Teams, bans and the timer. Names are not read |
+| `GET /lol-champ-select/v1/pickable-champion-ids` | So that it suggests only champions that the player can pick |
 | `PATCH /lol-champ-select/v1/session/my-selection` | Sets summoner spells after a click |
 | `POST /lol-champ-select/v1/session/bench/swap/{champion}` | Swaps in ARAM after a click |
 | `GET /lol-perks/v1/recommended-pages/...`, `/styles`, `/inventory`, `/pages`, `/pages/{id}` | Riot's recommended runes, and room for a page |

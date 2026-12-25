@@ -1,16 +1,23 @@
 // Follows the user: home, lobby, champion select, the running game and the match that just ended.
 
-import { app, main, h, api, once, known, picture, name, championName, championId, scene, art, still, ROLES, queueName, clock, usual, useSetup, tell, tone, signed, counted, wins, rate, runeList, percent, panel, empty, thousands, itemRow } from "./core.js";
+import { app, main, h, api, once, known, picture, name, championName, championId, scene, art, still, ROLES, queueName, clock, usual, useSetup, tell, tone, signed, counted, wins, rate, runeList, percent, panel, empty, thousands, itemRow, select } from "./core.js";
 import { homeView } from "./home.js";
 import { load } from "./matches.js";
 import { matchView } from "./match.js";
 import { statistics, enough } from "./tiers.js";
 import { planFor, leavePlan, swap, choosing } from "./plan.js";
+import { likelyRoles, pickIdeas, banIdeas, matchup } from "./scout.js";
 
 const OVER = ["WaitingForStats", "PreEndOfGame", "EndOfGame"];
 let before = "";
 let update = null;
+/** Draws the page once more, after a choice on it. */
+let again = () => {};
 let chosen = 0;
+/** The lane opponent, if the user corrected the guess. */
+let corrected = 0;
+/** The champion select that it belongs to. */
+let began = 0;
 let deadline = 0;
 /** The newest match from before this game, so it is not taken for the one that just ended. */
 let earlier = 0;
@@ -19,6 +26,7 @@ let opened = 0;
 /** What is going on, for the rail. */
 export function moment(live) {
   if (live?.kind === "draft") return "Champion select";
+  if (live?.kind === "loading") return "Game is loading";
   if (live?.kind === "game") return "In game";
   if (live?.lobby?.ready?.open) return "Match found";
   return "";
@@ -29,7 +37,11 @@ export const left = () => app.live?.kind === "draft" && deadline ? clock(Math.ma
 
 /** Keeps the time that champion select has left, so it counts down between two answers. */
 export function follow(live) {
-  if (["draft", "game"].includes(live?.kind)) earlier = app.me?.matches?.[0]?.id || 0;
+  if (live?.board && live.board.began !== began) {
+    began = live.board.began;
+    corrected = 0;
+  }
+  if (["draft", "loading", "game"].includes(live?.kind)) earlier = app.me?.matches?.[0]?.id || 0;
   const wait = live?.kind === "draft" ? live.board.left : -1;
   const end = wait > 0 ? Date.now() + wait : 0;
   if (!end || Math.abs(end - deadline) > 1500) deadline = end;
@@ -38,6 +50,7 @@ export function follow(live) {
 export const forget = () => { before = ""; update = null; };
 
 export function draw(tools) {
+  again = () => draw(tools);
   const live = app.live;
   if (update?.(live)) return;
   update = null;
@@ -58,13 +71,14 @@ export function draw(tools) {
 }
 
 function kindOf(live) {
-  if (live?.kind === "draft" || live?.kind === "game") return live.kind;
+  if (["draft", "loading", "game"].includes(live?.kind)) return live.kind;
   return OVER.includes(live?.phase) ? "over" : "home";
 }
 
 function view(live, tools) {
   const kind = kindOf(live);
   if (kind === "draft") return draft(live);
+  if (kind === "loading") return loading(live);
   if (kind === "game") return game(live);
   if (kind === "over") return over(live, tools);
   return homeView(tools, lobby(live));
@@ -106,9 +120,10 @@ function draft(live) {
   tick();
   const timer = setInterval(() => time.isConnected ? tick() : clearInterval(timer), 250);
   const bans = (all, look, label) => h("ul", { className: look, "aria-label": label }, all.length ? all.map((id) => h("li", null, picture("champion", id, "face middle", true))) : h("li", { className: "none quiet small" }, "No bans yet"));
-  const ids = [...board.mine, ...board.theirs].map((one) => one.champion || one.planned).filter(Boolean);
-  const missing = ids.filter((id) => !known(`champion/${id}`));
-  if (missing.length) Promise.all(missing.map((id) => once(`champion/${id}`))).then((all) => { if (all.some(Boolean)) forget(); });
+  const { roles, rival } = lane(board, role);
+  const picks = role && !own.locked ? pickIdeas(role, rival, free(board, true), allies(board), Boolean(board.pickable)) : [];
+  const banning = role && own.can_ban ? banIdeas(role, champion, free(board, false)) : [];
+  learn([...board.mine, ...board.theirs].map((one) => one.champion || one.planned).concat(picks.map((one) => one.id)));
   const use = () => useSetup(champion, setups[chosen]);
   return h("div", { className: "board" },
     h("div", { className: "bans" }, bans(board.bans.mine, "mine", "Bans of your team"), h("div", { className: "row" }, time, h("p", null, h("b", null, PHASES[board.phase] || "Champion select"), h("br"), h("span", { className: "quiet small" }, queueName(board.queue)))), bans(board.bans.theirs, "theirs", "Bans of the enemy team")),
@@ -116,15 +131,16 @@ function draft(live) {
       h("div", { className: "stack" }, h("h2", null, "Your team"), h("ul", { className: "seats" }, board.mine.map((one) => seat(one, true))), damage(board.mine, "Your team's damage")),
       h("div", { className: "stack" }, board.has_bench && bench(board), champion ? [
         scene(champion, "low", h("div", null, h("div", null, h("h1", null, championName(champion)), h("p", { className: "quiet" }, history(champion, role))))),
+        suggestions(picks, banning, role),
         setups.length ? h("fieldset", { className: "stack" }, h("legend", { className: "hidden" }, "Rune page"), setups.map((page, index) => h("label", { className: "choice" },
           h("span", { className: "row apart" }, h("span", { className: "row tight" }, h("input", { type: "radio", name: "page", id: `page-${index}`, checked: index === chosen, onchange: () => { chosen = index; } }), h("b", null, page.title)),
             h("span", { className: "row tight" }, h("span", { className: "quiet small" }, page.from), page.spells.map((id) => picture("spell", id, "spell", true)))),
           h("div", { className: "items brief", "aria-hidden": "true" }, page.runes.map((rune, index) => picture("rune", rune, index ? "rune" : "rune key"))),
           runeList(page.primary, page.secondary, page.runes)))) : h("p", { className: "quiet" }, "Riot recommends no runes here. Make your own under Runes & items."),
-        planFor(champion, board.theirs.map((one) => one.champion).filter((id) => id > 0), place)] : ideas(role)),
-      h("div", { className: "stack" }, h("h2", null, "Enemy team"), h("ul", { className: "seats" }, board.theirs.map((one) => seat(one, false))), damage(board.theirs, "Their damage"), champion > 0 && matchups(board.theirs, champion, role))),
+        planFor(champion, opponents(board, rival), place)] : ideas(role, suggestions(picks, banning, role), picks.length > 0)),
+      h("div", { className: "stack" }, h("h2", null, "Enemy team"), h("ul", { className: "seats" }, board.theirs.map((one) => seat(one, false, roles.get(one.champion)))), opponent(board, champion, role, roles, rival), damage(board.theirs, "Their damage"))),
     h("div", { className: "act" }, h("p", { className: "grow quiet", role: "status" }, live.note || "Changes your League client only when you press the button."),
-      live.link && h("button", { id: "lolalytics", className: "button large", onclick: () => api("lolalytics", {}) }, "Open Lolalytics"),
+      live.link && h("button", { id: "lolalytics", className: "button large", onclick: () => api("lolalytics", rival ? { champion, enemy: rival } : {}) }, "Open Lolalytics"),
       h("button", { id: "use", className: "button main large", disabled: !setups.length, onclick: use }, setups[chosen]?.spells.length ? "Use runes and spells" : "Use runes")));
 }
 
@@ -140,12 +156,12 @@ function pagesFor(live, role) {
   return pages;
 }
 
-function seat(one, ours) {
+function seat(one, ours, likely) {
   const id = one.champion || one.planned;
   const state = one.banning ? "Banning" : one.picking ? "Picking" : one.locked || (one.champion && !one.planned) ? "" : one.planned ? "Plans this pick" : "";
   return h("li", { className: `seat ${one.me ? "me" : ""} ${one.champion ? "" : "planned"}` }, id > 0 && still(id),
     h("div", { className: "cut" }, h("p", { className: "strong cut" }, id ? championName(id) : ours ? "No pick yet" : "Not picked"),
-      h("p", { className: "quiet small cut" }, [one.me && "You", ROLES[one.role], state].filter(Boolean).join(" · "))), id > 0 && one.spells.some(Boolean) && h("div", { className: "items" }, one.spells.map((spell) => picture("spell", spell, "tiny", true))));
+      h("p", { className: "quiet small cut" }, [one.me && "You", !(corrected && likely) && ROLES[one.role] || (likely && (one.champion === corrected ? ROLES[likely] : `Probably ${ROLES[likely]}`)), state].filter(Boolean).join(" · "))), id > 0 && one.spells.some(Boolean) && h("div", { className: "items" }, one.spells.map((spell) => picture("spell", spell, "tiny", true))));
 }
 
 /** Goes by the main damage of each champion, so it is only an estimate. */
@@ -176,11 +192,75 @@ function matchups(theirs, champion, role) {
     h("span", null, [one.mine.length && `You: ${wins(one.mine)} of ${one.mine.length}`, one.all && `All: ${percent(one.all.wins, one.all.games)}`].filter(Boolean).join(" · "))))));
 }
 
-function ideas(role) {
+/** The likely role of each enemy, and who the user meets in lane. */
+function lane(board, role) {
+  const theirs = board.theirs.filter((one) => one.champion > 0);
+  if (!theirs.some((one) => one.champion === corrected)) corrected = 0;
+  const roles = role ? likelyRoles(theirs, role, corrected) : new Map();
+  return { roles, rival: theirs.find((one) => roles.get(one.champion) === role)?.champion || 0 };
+}
+
+const opponents = (board, rival) => board.theirs.map((one) => one.champion).filter((id) => id > 0).sort((a, b) => (b === rival) - (a === rival));
+const allies = (board) => board.mine.filter((one) => !one.me).map((one) => one.champion || one.planned).filter((id) => id > 0);
+
+/** Whether a champion can still be picked or banned. What a teammate plans is left alone. */
+function free(board, pick) {
+  const gone = new Set([...board.bans.mine, ...board.bans.theirs, ...board.theirs.map((one) => one.champion), ...allies(board)]);
+  const can = pick && board.pickable ? new Set(board.pickable) : null;
+  return (id) => !gone.has(id) && (!can || can.has(id));
+}
+
+/** Loads classes and damage of champions, and draws again once they are there. */
+function learn(ids) {
+  const missing = [...new Set(ids)].filter((id) => id > 0 && !known(`champion/${id}`));
+  if (missing.length) Promise.all(missing.map((id) => once(`champion/${id}`))).then((all) => { if (all.some(Boolean)) forget(); });
+}
+
+function suggestions(picks, bans, role) {
+  const list = (title, all) => all.length > 0 && panel(title, h("ul", { className: "lines ideas" }, all.map((one) => h("li", null, picture("champion", one.id, "face middle"),
+    h("div", { className: "grow" }, h("p", { className: "strong" }, championName(one.id)), one.reasons.map((reason) => h("p", { className: "quiet small" }, reason)))))));
+  const parts = [list(`Ban ideas for ${ROLES[role]}`, bans), list(`Pick ideas for ${ROLES[role]}`, picks)].filter(Boolean);
+  return parts.length > 0 && h("div", { className: parts.length > 1 ? "halves" : "stack" }, parts);
+}
+
+/** Who the user meets in lane, with a way to correct the guess, and how that went before. */
+function opponent(board, champion, role, roles, rival) {
+  const theirs = board.theirs.filter((one) => one.champion > 0);
+  if (!role || !theirs.length) return champion > 0 && matchups(board.theirs, champion, role);
+  const sure = corrected || theirs.some((one) => one.role);
+  const none = corrected ? "Guess it again" : rival ? null : "Not clear yet";
+  const choose = select("rival", "Your lane opponent", [...(none ? [["0", none]] : []), ...theirs.map((one) => [one.champion, championName(one.champion)])], rival, (value) => { corrected = Number(value); forget(); again(); });
+  return panel("Your lane opponent", choose, rival > 0 && !sure && h("p", { className: "quiet small" }, "A guess from where these champions are usually played. Change it if it is wrong."), rival > 0 && champion > 0 && record(champion, rival, role));
+}
+
+function record(champion, rival, role) {
+  const { games, same, all } = matchup(champion, rival, role);
+  const line = (label, value) => h("div", { className: "row apart" }, h("dt", { className: "quiet" }, label), h("dd", { className: "strong" }, value));
+  if (!games.length && !all) return h("p", { className: "quiet small" }, `You have no saved matches against ${championName(rival)} as ${ROLES[role]}.`);
+  return h("dl", { className: "stack small" }, same.length > 0 && line(`You on ${championName(champion)}`, `${rate(wins(same), same.length)} won`), games.length > same.length && line(`You as ${ROLES[role]}`, `${rate(wins(games), games.length)} won`),
+    all && line(`Everybody on ${championName(champion)}`, `${percent(all.wins, all.games)} of ${thousands(all.games)}`));
+}
+
+/* Between champion select and the game */
+
+function loading(live) {
+  const { board, id: champion } = live;
+  const role = ROLES[board.mine.find((one) => one.me)?.role] ? board.mine.find((one) => one.me).role : null;
+  const { roles, rival } = lane(board, role);
+  const place = role || (board.has_bench ? "ARAM" : null);
+  learn([...board.mine, ...board.theirs].map((one) => one.champion));
+  const theirs = [...board.theirs].filter((one) => one.champion > 0);
+  return h("div", { className: "page" }, scene(champion, "part-of", h("div", null, h("p", { className: "quiet" }, "The game is loading"), h("h1", null, rival ? `${championName(champion)} against ${championName(rival)}` : championName(champion))), h("p", null, history(champion, role))),
+    h("div", { className: "columns" }, h("div", { className: "stack" }, planFor(champion, opponents(board, rival), place)),
+      h("div", { className: "stack" }, opponent(board, champion, role, roles, rival), advice(champion, place), live.link && h("button", { id: "lolalytics", className: "button", onclick: () => api("lolalytics", rival ? { champion, enemy: rival } : {}) }, "Open Lolalytics"), theirs.length > 0 && panel("Enemy team", h("ul", { className: "seats" }, theirs.map((one) => seat(one, false, roles.get(one.champion)))), damage(board.theirs, "Their damage")))));
+}
+
+function ideas(role, advised, hasPicks) {
   const games = own((game) => !role || game.role === role);
   const groups = [...Map.groupBy(games, (game) => game.champion)].sort((a, b) => b[1].length - a[1].length).slice(0, 6);
   return [h("h1", null, "Your champion appears here"), h("p", { className: "quiet" }, "Pick or plan one in League to see its runes and spells."),
-    groups.length > 0 && panel(role ? `What you play as ${ROLES[role]}` : "What you play most", h("ul", { className: "lines" }, groups.map(([id, list]) => h("li", null, picture("champion", id, "face middle"), h("span", { className: "grow" }, championName(id)), h("span", { className: "quiet" }, `${rate(wins(list), list.length)} won`)))))];
+    advised,
+    !hasPicks && groups.length > 0 && panel(role ? `What you play as ${ROLES[role]}` : "What you play most", h("ul", { className: "lines" }, groups.map(([id, list]) => h("li", null, picture("champion", id, "face middle"), h("span", { className: "grow" }, championName(id)), h("span", { className: "quiet" }, `${rate(wins(list), list.length)} won`)))))];
 }
 
 function bench(board) {

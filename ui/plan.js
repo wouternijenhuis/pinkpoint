@@ -93,7 +93,7 @@ export function swap(main, fresh) {
 }
 
 /** A redraw would close an open list. */
-export const choosing = () => CSS.supports("selector(select:open)") && Boolean(document.querySelector(".plan select:open"));
+export const choosing = () => CSS.supports("selector(select:open)") && Boolean(document.querySelector(".plan select:open, #rival:open"));
 
 /** Item sets and opponents can be different the next time, so then there is a new editor. */
 export function leavePlan() {
