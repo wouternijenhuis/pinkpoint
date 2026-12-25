@@ -493,3 +493,15 @@ code { font-family: "Cascadia Mono", Consolas, monospace; background: var(--grou
 @media (max-height: 700px) { .scene.low { min-height: 180px; } .scene.part-of { min-height: 240px; } .scene.home { min-height: 300px; } .draft .scene { min-height: 140px; } #rail a { min-height: 48px; padding: 4px 2px; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 @media (forced-colors: active) { input[type="checkbox"], input[type="radio"] { appearance: auto; } .bar i, .pins i, .split i, .track span, .mark, .curve { forced-color-adjust: none; } .track { outline: 1px solid CanvasText; } .card[aria-pressed="true"] { outline: 3px solid Highlight; } }
+
+/* Players, duos and builds of the top */
+#find-player { width: min(360px, 100%); }
+#find-problem:empty { display: none; }
+.people { max-width: 640px; }
+.lines.two { grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 8px 24px; }
+.pick button > .small { display: block; text-align: center; padding-top: 2px; }
+.panel.top { padding: 0 0 0 16px; border-top: 0; border-left: 3px solid var(--line); }
+.panel.top.won { border-color: var(--win); }
+.panel.top.lost { border-color: var(--loss); }
+.panel.top .path { padding-top: 0; border-top: 0; gap: 12px 32px; }
+.panel.top .path h3 { margin-bottom: 4px; }

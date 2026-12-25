@@ -2,13 +2,15 @@
 //! Pinkpoint only reads the result file.
 
 mod api;
+mod changes;
 mod count;
 mod items;
 mod limit;
 mod quiet;
+mod top;
 
 use api::{Client, Stop};
-use count::{ARAM, Count, RANKED_SOLO, Verdict};
+use count::{ARAM, Count, RANKED_SOLO, Verdict, list};
 use items::{HOWLING_ABYSS, Items, SUMMONERS_RIFT};
 use quiet::Quiet;
 use serde_json::{Value, json};
@@ -18,6 +20,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use top::Top;
 
 const USAGE: &str = "\
 Usage: pinkpoint-stats [--platform euw1] [--tier EMERALD_PLUS] [--minutes N]
@@ -59,6 +62,13 @@ const HIGHEST: [&str; 3] = ["master", "grandmaster", "challenger"];
 const PAGE: usize = 205;
 /// Of so many players, one is asked for ARAM matches instead of ranked ones.
 const ARAM_ONE_IN: usize = 4;
+/// At one in so many players, somebody from the top of the ladder has a turn as well.
+const TOP_ONE_IN: usize = 8;
+/// The top of the ladder changes once a day.
+const LADDER_AGAIN: Duration = Duration::from_secs(12 * 3600);
+/// How often to look for a new patch, and how soon to try again without an answer.
+const PATCH_AGAIN: Duration = Duration::from_secs(6 * 3600);
+const RETRY: Duration = Duration::from_secs(1200);
 /// How long the item data of an older patch is used before looking for the right one.
 const ITEMS_AGAIN: Duration = Duration::from_secs(3600);
 /// Saving often would only wear the disk: the files are tens of megabytes.
@@ -159,6 +169,10 @@ fn work_file(folder: &Path) -> PathBuf {
     folder.join("statistics-work.json")
 }
 
+fn top_file(folder: &Path) -> PathBuf {
+    folder.join("top-builds.json")
+}
+
 fn save(folder: &Path, count: &mut Count) {
     count.prune();
     let mut saved = write(&work_file(folder), &count.work());
@@ -245,12 +259,127 @@ struct Run {
     folder: PathBuf,
     options: Options,
     items: HashMap<String, PatchItems>,
+    top: Top,
+    /// When to ask for the ladder and for a new patch again.
+    ladder_at: Instant,
+    patch_at: Instant,
     started: Instant,
     counted: u64,
     saved: Instant,
 }
 
 impl Run {
+    /// The versions of Data Dragon, newest first.
+    fn versions(&mut self) -> Result<Vec<String>, Stop> {
+        let versions = json_answer(self.client.data_dragon("/api/versions.json")?);
+        Ok(list(&versions.unwrap_or_default())
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|version| version.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
+            .map(str::to_owned)
+            .collect())
+    }
+
+    /// Writes down what the newest patch changed, once per patch.
+    fn need_changes(&mut self) -> Result<(), Stop> {
+        if Instant::now() < self.patch_at {
+            return Ok(());
+        }
+        self.patch_at = Instant::now() + RETRY;
+        let versions = self.versions()?;
+        let Some((new, old)) = changes::last_two(&versions) else {
+            return Ok(());
+        };
+        let file = self.folder.join("patch-changes.json");
+        let known: Value = fs::read(&file)
+            .ok()
+            .and_then(|text| serde_json::from_slice(&text).ok())
+            .unwrap_or_default();
+        if known["format"] != 1 || known["now"] != new || known["before"] != old {
+            let mut files = Vec::new();
+            for version in [old, new] {
+                for name in ["championFull", "item"] {
+                    let path = format!("/cdn/{version}/data/en_US/{name}.json");
+                    files.push(json_answer(self.client.data_dragon(&path)?).unwrap_or_default());
+                }
+            }
+            let Some(mut found) = changes::compare([&files[0], &files[1]], [&files[2], &files[3]])
+            else {
+                return Ok(());
+            };
+            found["format"] = json!(1);
+            found["before"] = json!(old);
+            found["now"] = json!(new);
+            if write(&file, &found).is_err() {
+                return Ok(());
+            }
+        }
+        self.patch_at = Instant::now() + PATCH_AGAIN;
+        Ok(())
+    }
+
+    /// Asks who is at the top of the ladder.
+    fn need_ladder(&mut self) -> Result<(), Stop> {
+        if Instant::now() < self.ladder_at {
+            return Ok(());
+        }
+        self.ladder_at = Instant::now() + RETRY;
+        let mut players = Vec::new();
+        for tier in top::TIERS {
+            let path = format!(
+                "/lol/league/v4/{}leagues/by-queue/RANKED_SOLO_5x5",
+                tier.to_ascii_lowercase()
+            );
+            let Some(answer) = json_answer(self.client.riot(self.options.platform, &path)?) else {
+                return Ok(());
+            };
+            players.extend(top::players(tier, &answer));
+        }
+        self.top.set_ladder(players);
+        self.ladder_at = Instant::now() + LADDER_AGAIN;
+        Ok(())
+    }
+
+    /// Looks at the newest matches of the next player at the top of the ladder.
+    fn top_player(&mut self) -> Result<(), Stop> {
+        self.need_ladder()?;
+        let Some(puuid) = self.top.next().filter(|puuid| plain(puuid)) else {
+            return Ok(());
+        };
+        let path =
+            format!("/lol/champion-mastery/v4/champion-masteries/by-puuid/{puuid}/top?count=2");
+        if let Some(mastery) = json_answer(self.client.riot(self.options.platform, &path)?) {
+            self.top.set_mastery(&puuid, &mastery);
+        }
+        self.matches_of(&puuid, RANKED_SOLO, 10, true)
+    }
+
+    /// Counts the newest matches of a player.
+    fn matches_of(
+        &mut self,
+        puuid: &str,
+        queue: i64,
+        most: u32,
+        only_top: bool,
+    ) -> Result<(), Stop> {
+        let from = since_1970().as_secs().saturating_sub(HISTORY_SECONDS);
+        let path = format!(
+            "/lol/match/v5/matches/by-puuid/{puuid}/ids?queue={queue}&count={most}&startTime={from}"
+        );
+        // The newest match comes first.
+        let ids = json_answer(self.client.riot(self.options.region, &path)?);
+        for id in list(&ids.unwrap_or_default()) {
+            let Some(id) = id.as_str().filter(|id| plain(id)) else {
+                continue;
+            };
+            let done = self.count.seen(id) || only_top && self.top.seen(id);
+            if !done && !self.one_match(id, only_top)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     /// Fetches the item data of a patch, once.
     fn need_items(&mut self, patch: &str) -> Result<bool, Stop> {
         if self
@@ -260,21 +389,13 @@ impl Run {
         {
             return Ok(true);
         }
-        let versions = json_answer(self.client.data_dragon("/api/versions.json")?);
-        let versions: Vec<&str> = versions
-            .as_ref()
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .collect();
+        let versions = self.versions()?;
         let prefix = format!("{patch}.");
         // Data Dragon can be a little behind a new patch. Then its newest version is used.
         let Some(version) = versions
             .iter()
             .find(|version| version.starts_with(&prefix))
             .or(versions.first())
-            .filter(|version| version.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
         else {
             return Ok(false);
         };
@@ -292,6 +413,16 @@ impl Run {
 
     fn save(&mut self) {
         save(&self.folder, &mut self.count);
+        let file = top_file(&self.folder);
+        match self.top.file(since_1970().as_millis() as i64) {
+            Some(builds) => {
+                if let Err(error) = write(&file, &builds) {
+                    println!("Could not save the builds of top players: {error}");
+                }
+            }
+            // What is there is too old or from another server.
+            None => drop(fs::remove_file(file)),
+        }
         self.saved = Instant::now();
     }
 
@@ -356,7 +487,7 @@ impl Run {
     }
 
     /// `false` if the older matches of the same player are not worth asking for.
-    fn one_match(&mut self, id: &str) -> Result<bool, Stop> {
+    fn one_match(&mut self, id: &str, only_top: bool) -> Result<bool, Stop> {
         self.older()?;
         let path = format!("/lol/match/v5/matches/{id}");
         let Some(game) = json_answer(self.client.riot(self.options.region, &path)?) else {
@@ -385,6 +516,13 @@ impl Run {
         } else {
             &items.rift
         };
+        self.top.add(&game, &timeline, items);
+        // The top of the ladder is asked far more often than others. Counting that too would give
+        // those few players a large part in the win rates.
+        if only_top {
+            self.top.set_seen(id);
+            return Ok(true);
+        }
         if !self.count.add(id, &game, &timeline, items) {
             return Ok(true);
         }
@@ -446,6 +584,7 @@ impl Run {
         loop {
             self.client.ready()?;
             self.older()?;
+            self.need_changes()?;
             let (page, group) = self.count.place;
             let group = (group as usize).min(groups.len() - 1);
             let players = self.players(&groups[group])?;
@@ -463,19 +602,9 @@ impl Run {
             for (index, puuid) in players.iter().enumerate() {
                 let aram = index % ARAM_ONE_IN == ARAM_ONE_IN - 1;
                 let queue = if aram { ARAM } else { RANKED_SOLO };
-                let from = since_1970().as_secs().saturating_sub(HISTORY_SECONDS);
-                let path = format!(
-                    "/lol/match/v5/matches/by-puuid/{puuid}/ids?queue={queue}&count=20&startTime={from}"
-                );
-                // The newest match comes first.
-                let ids = json_answer(self.client.riot(self.options.region, &path)?);
-                for id in ids.as_ref().and_then(Value::as_array).into_iter().flatten() {
-                    let Some(id) = id.as_str().filter(|id| plain(id)) else {
-                        continue;
-                    };
-                    if !self.count.seen(id) && !self.one_match(id)? {
-                        break;
-                    }
+                self.matches_of(puuid, queue, 20, false)?;
+                if self.options.tier == PLUS && index % TOP_ONE_IN == 0 {
+                    self.top_player()?;
                 }
             }
             // The place is only kept when it is saved.
@@ -537,9 +666,12 @@ fn run(mut options: Options) -> Result<(), String> {
     let mut run = Run {
         client,
         count,
+        top: Top::load(&top_file(&folder), options.platform),
         folder,
         options,
         items: HashMap::new(),
+        ladder_at: started,
+        patch_at: started,
         started,
         counted: 0,
         saved: started,

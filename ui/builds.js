@@ -120,9 +120,9 @@ export const blocksOf = (all) => [["Start", all.start?.slice(0, 1)], ["Boots", a
   .map(([name, list]) => ({ name, items: [...new Set((list || []).flatMap((one) => one.ids))] }));
 
 /** Opens the editor with the most played items of the statistics. */
-export function startSet(id, all, by) {
+export function startSet(id, all, kind) {
   block = 0;
-  set = { title: `${championName(id)} ${by === "rate" ? "best win rate" : "most played"}`, champion: id, blocks: blocksOf(all) };
+  set = { title: `${championName(id)} ${kind}`, champion: id, blocks: blocksOf(all) };
   part = "items";
   location.hash = "#builds";
 }

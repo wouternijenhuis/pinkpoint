@@ -5,6 +5,7 @@ pub mod config;
 pub mod itemsets;
 pub mod league;
 pub mod plans;
+pub mod players;
 pub mod profile;
 pub mod statistics;
 pub mod store;

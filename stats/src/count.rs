@@ -17,7 +17,7 @@ const START_ENDS_AT: i64 = 60_000;
 /// How many of the most played combinations of a kind are kept per champion and role.
 const KEPT: usize = 200;
 /// The kinds of combinations, with how many of each go into the result.
-const KINDS: [(&str, usize); 8] = [
+const KINDS: [(&str, usize); 9] = [
     ("runes", 8),
     ("spells", 3),
     ("start", 3),
@@ -26,22 +26,47 @@ const KINDS: [(&str, usize); 8] = [
     ("late", 8),
     ("skills", 5),
     ("versus", usize::MAX),
+    ("duo", 120),
+];
+/// The kinds that are also counted per lane opponent. Few games are of one matchup, so these go by
+/// the main choice: the keystone for runes and the first finished item for items.
+const AGAINST: [&str; 6] = ["runes", "spells", "start", "boots", "core", "skills"];
+/// With fewer games a matchup or a choice in it says nothing.
+const MATCHUP_GAMES: u64 = 20;
+const CHOICE_GAMES: u64 = 5;
+const CHOICES: usize = 3;
+/// Roles that play much of the game together.
+const DUOS: [(&str, &str); 3] = [
+    ("BOTTOM", "UTILITY"),
+    ("JUNGLE", "TOP"),
+    ("JUNGLE", "MIDDLE"),
 ];
 
 /// Games and wins.
 type Tally = [u64; 2];
+/// A choice in the result, with how well it does.
+type Scored = (f64, Value);
 
 #[derive(Default)]
 struct Role {
     total: Tally,
     /// Per kind, the tallies of each combination. A combination is written as numbers with commas,
-    /// skills as `QWE QEW`.
+    /// skills as `QWE QEW`, somebody to play with as `JUNGLE,64`, and a choice against a lane
+    /// opponent as `17 runes 8437`.
     kinds: BTreeMap<String, BTreeMap<String, Tally>>,
 }
 
 fn add(tally: &mut Tally, won: bool) {
     tally[0] += 1;
     tally[1] += u64::from(won);
+}
+
+/// Everything that happened in a match, in order.
+pub fn events(timeline: &Value) -> Vec<&Value> {
+    list(&timeline["info"]["frames"])
+        .iter()
+        .flat_map(|frame| list(&frame["events"]))
+        .collect()
 }
 
 fn numbers(ids: &[i64]) -> String {
@@ -52,12 +77,12 @@ fn read_numbers(text: &str) -> Vec<i64> {
     text.split(',').filter_map(|one| one.parse().ok()).collect()
 }
 
-fn list(value: &Value) -> &[Value] {
+pub fn list(value: &Value) -> &[Value] {
     value.as_array().map_or(&[], Vec::as_slice)
 }
 
 /// `16.24` of `16.24.123.4567`, in a form that compares as numbers.
-fn patch_of(version: &str) -> Option<(u32, u32)> {
+pub fn patch_of(version: &str) -> Option<(u32, u32)> {
     let mut parts = version.split('.');
     Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
 }
@@ -108,6 +133,50 @@ struct Build {
     boots: Option<i64>,
     /// Finished items in the order they were first bought.
     finished: Vec<i64>,
+}
+
+/// What one player took and bought.
+pub struct Choices {
+    pub start: Vec<i64>,
+    pub boots: Option<i64>,
+    pub finished: Vec<i64>,
+    pub skills: Option<(String, String)>,
+    pub runes: Option<Vec<i64>>,
+    pub spells: Option<[i64; 2]>,
+}
+
+impl Choices {
+    pub fn of(player: &Value, events: &[&Value], items: &Items) -> Self {
+        let number = player["participantId"].as_i64();
+        let own: Vec<&Value> = events
+            .iter()
+            .copied()
+            .filter(|event| number.is_some() && event["participantId"].as_i64() == number)
+            .collect();
+        let build = build(&own, items);
+        let spells = [&player["summoner1Id"], &player["summoner2Id"]].map(Value::as_i64);
+        Self {
+            start: build.start,
+            boots: build.boots,
+            finished: build.finished,
+            skills: skills(&own),
+            runes: runes(&player["perks"]),
+            spells: match spells {
+                [Some(one), Some(two)] => Some([one.min(two), one.max(two)]),
+                _ => None,
+            },
+        }
+    }
+}
+
+/// The champion with the same role in the other team.
+pub fn opponent(players: &[Value], player: &Value) -> Option<i64> {
+    players
+        .iter()
+        .find(|other| {
+            other["teamId"] != player["teamId"] && other["teamPosition"] == player["teamPosition"]
+        })
+        .and_then(|other| other["championId"].as_i64())
 }
 
 fn build(events: &[&Value], items: &Items) -> Build {
@@ -325,10 +394,7 @@ impl Count {
         let Some(patch) = self.patches.iter_mut().find(|patch| patch.number == number) else {
             return false;
         };
-        let events: Vec<&Value> = list(&timeline["info"]["frames"])
-            .iter()
-            .flat_map(|frame| list(&frame["events"]))
-            .collect();
+        let events = events(timeline);
         // Without events the builds would be empty while the games are counted.
         if events.is_empty() {
             return false;
@@ -419,7 +485,22 @@ impl Count {
             "bans": ranked.bans,
             "champions": ranked.result(),
             "aram": {"matches": aram.matches, "champions": aram.result()},
+            "change": self.change(),
         })
+    }
+
+    /// The last two patches beside each other. Null until both have matches.
+    fn change(&self) -> Value {
+        let side = |patch: &Patch| {
+            json!({"patch": patch_name(patch.number), "ranked": patch.ranked.totals(),
+                "aram": patch.aram.totals()})
+        };
+        match self.patches.as_slice() {
+            [now, before] if now.ranked.matches > 0 && before.ranked.matches > 0 => {
+                json!({"now": side(now), "before": side(before)})
+            }
+            _ => Value::Null,
+        }
     }
 }
 
@@ -455,51 +536,59 @@ impl Board {
                 .entry(position.to_owned())
                 .or_default();
             add(&mut role.total, won);
+            // Nobody has a lane in ARAM.
+            let opponent = opponent(players, player).filter(|_| ranked);
             let mut count = |kind: &str, key: String| {
+                if let Some(opponent) =
+                    opponent.filter(|_| AGAINST.contains(&kind) && kind != "core")
+                {
+                    let choice = format!("{opponent} {kind} {}", main_choice(kind, &key));
+                    let against = role.kinds.entry("against".to_owned()).or_default();
+                    add(against.entry(choice).or_default(), won);
+                }
                 let kind = role.kinds.entry(kind.to_owned()).or_default();
                 add(kind.entry(key).or_default(), won);
             };
 
-            let number = player["participantId"].as_i64();
-            let own: Vec<&Value> = events
-                .iter()
-                .copied()
-                .filter(|event| number.is_some() && event["participantId"].as_i64() == number)
-                .collect();
-            let build = build(&own, items);
-            if !build.start.is_empty() {
-                count("start", numbers(&build.start));
+            let choices = Choices::of(player, events, items);
+            // The first item counts too if the game ended before the third.
+            if let (Some(opponent), Some(first)) = (opponent, choices.finished.first()) {
+                count("against", format!("{opponent} core {first}"));
             }
-            if let Some(boots) = build.boots {
+            if !choices.start.is_empty() {
+                count("start", numbers(&choices.start));
+            }
+            if let Some(boots) = choices.boots {
                 count("boots", boots.to_string());
             }
-            if let Some(core) = build.finished.get(..3) {
+            if let Some(core) = choices.finished.get(..3) {
                 count("core", numbers(core));
             }
-            for &item in build.finished.iter().skip(3) {
+            for &item in choices.finished.iter().skip(3) {
                 count("late", item.to_string());
             }
-            if let Some((start, max)) = skills(&own) {
+            if let Some((start, max)) = choices.skills {
                 count("skills", format!("{start} {max}"));
             }
-            if let Some(runes) = runes(&player["perks"]) {
+            if let Some(runes) = choices.runes {
                 count("runes", numbers(&runes));
             }
-            let spells = [&player["summoner1Id"], &player["summoner2Id"]];
-            if let [Some(one), Some(two)] = spells.map(Value::as_i64) {
-                count("spells", numbers(&[one.min(two), one.max(two)]));
+            if let Some(spells) = choices.spells {
+                count("spells", numbers(&spells));
             }
-            // Nobody has a lane in ARAM.
-            let opponent = players
-                .iter()
-                .find(|other| {
-                    ranked
-                        && other["teamId"] != player["teamId"]
-                        && other["teamPosition"] == position
-                })
-                .and_then(|other| other["championId"].as_i64());
+            if !ranked {
+                continue;
+            }
             if let Some(opponent) = opponent {
                 count("versus", opponent.to_string());
+            }
+            for other in players {
+                let role = other["teamPosition"].as_str().unwrap_or_default();
+                let is_duo = DUOS.contains(&(position, role)) || DUOS.contains(&(role, position));
+                let mate = other["championId"].as_i64().unwrap_or(0);
+                if is_duo && other["teamId"] == player["teamId"] && mate > 0 {
+                    count("duo", format!("{role},{mate}"));
+                }
             }
         }
     }
@@ -531,7 +620,9 @@ impl Board {
     fn prune(&mut self) {
         for role in self.champions.values_mut().flat_map(BTreeMap::values_mut) {
             for (name, combinations) in &mut role.kinds {
-                if name == "versus" || combinations.len() <= KEPT {
+                if ["versus", "duo", "against"].contains(&name.as_str())
+                    || combinations.len() <= KEPT
+                {
                     continue;
                 }
                 let mut ranked: Vec<(String, Tally)> =
@@ -558,6 +649,12 @@ impl Board {
 
     fn result(&self) -> Map<String, Value> {
         self.each(role_result)
+    }
+
+    /// Only games and wins, without builds.
+    fn totals(&self) -> Value {
+        json!({"matches": self.matches, "bans": self.bans,
+            "champions": self.each(|role| json!({"games": role.total[0], "wins": role.total[1]}))})
     }
 
     fn work(&self) -> Value {
@@ -600,31 +697,133 @@ fn role_result(role: &Role) -> Value {
         let mut ranked: Vec<(&String, &Tally)> =
             role.kinds.get(kind).into_iter().flatten().collect();
         ranked.sort_by_key(|(_, tally)| std::cmp::Reverse(tally[0]));
+        // A jungler has pairs with two roles, and each has its own room.
+        let mut taken: BTreeMap<&str, usize> = BTreeMap::new();
         result[kind] = ranked
             .into_iter()
-            .take(most)
-            .map(|(key, &[games, wins])| {
-                let mut entry = match kind {
-                    "runes" => {
-                        let ids = read_numbers(key);
-                        let tree = |at: usize| ids.get(at).copied().unwrap_or(0);
-                        json!({"primary": tree(0), "secondary": tree(1),
-                            "runes": ids.get(2..).unwrap_or_default()})
-                    }
-                    "skills" => {
-                        let (start, max) = key.split_once(' ').unwrap_or_default();
-                        json!({"start": start, "max": max})
-                    }
-                    "versus" => json!({"id": read_numbers(key).first()}),
-                    _ => json!({"ids": read_numbers(key)}),
-                };
-                entry["games"] = games.into();
-                entry["wins"] = wins.into();
-                entry
+            .filter(|(key, _)| {
+                let mate = key.split_once(',').filter(|_| kind == "duo");
+                let taken = taken.entry(mate.map_or("", |(role, _)| role)).or_default();
+                *taken += 1;
+                *taken <= most
             })
+            .map(|(key, tally)| entry(kind, key, tally))
             .collect();
     }
+    result["matchups"] = Value::Object(matchups(role));
     result
+}
+
+fn entry(kind: &str, key: &str, &[games, wins]: &Tally) -> Value {
+    let mut entry = match kind {
+        "runes" => {
+            let ids = read_numbers(key);
+            let tree = |at: usize| ids.get(at).copied().unwrap_or(0);
+            json!({"primary": tree(0), "secondary": tree(1),
+                            "runes": ids.get(2..).unwrap_or_default()})
+        }
+        "skills" => {
+            let (start, max) = key.split_once(' ').unwrap_or_default();
+            json!({"start": start, "max": max})
+        }
+        "versus" => json!({"id": read_numbers(key).first()}),
+        "duo" => {
+            let (role, id) = key.split_once(',').unwrap_or_default();
+            json!({"role": role, "id": read_numbers(id).first()})
+        }
+        _ => json!({"ids": read_numbers(key)}),
+    };
+    entry["games"] = games.into();
+    entry["wins"] = wins.into();
+    entry
+}
+
+/// The part of a combination that is counted per lane opponent.
+fn main_choice<'a>(kind: &str, key: &'a str) -> &'a str {
+    let part = match kind {
+        // After the two trees.
+        "runes" => key.split(',').nth(2),
+        "core" => key.split(',').next(),
+        _ => Some(key),
+    };
+    part.unwrap_or(key)
+}
+
+/// A win rate that is pulled towards what is expected, as strongly as `weight` games would.
+fn pulled(&[games, wins]: &Tally, expected: f64, weight: f64) -> f64 {
+    (wins as f64 + weight * expected) / (games as f64 + weight)
+}
+
+/// Per lane opponent the choices that win most, best first, in the form of a role. The games are
+/// those of the main choice in this matchup. Its other runes and items are the combination that
+/// wins most against everybody.
+fn matchups(role: &Role) -> Map<String, Value> {
+    let nothing = BTreeMap::new();
+    let kind = |name: &str| role.kinds.get(name).unwrap_or(&nothing);
+    let usual = pulled(&role.total, 0.5, 50.0);
+    // Per kind and main choice: how it does against everybody, and its best combination.
+    let mut general: BTreeMap<(&str, &str), (Tally, &str, f64)> = BTreeMap::new();
+    for name in AGAINST {
+        for (key, tally) in kind(name) {
+            let score = pulled(tally, usual, 50.0);
+            let of = general
+                .entry((name, main_choice(name, key)))
+                .or_insert(([0, 0], key, score));
+            of.0[0] += tally[0];
+            of.0[1] += tally[1];
+            if score > of.2 {
+                (of.1, of.2) = (key, score);
+            }
+        }
+    }
+    // The lanes themselves were counted longer than the choices in them.
+    let mut told: BTreeMap<(&str, &str), u64> = BTreeMap::new();
+    for (key, tally) in kind("against") {
+        let mut parts = key.splitn(3, ' ');
+        if let (Some(opponent), Some(name)) = (parts.next(), parts.next()) {
+            *told.entry((opponent, name)).or_default() += tally[0];
+        }
+    }
+    let mut found: BTreeMap<&str, BTreeMap<&str, Vec<Scored>>> = BTreeMap::new();
+    for (key, tally) in kind("against") {
+        let mut parts = key.splitn(3, ' ');
+        let (Some(opponent), Some(name), Some(choice)) = (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        let Some(lane) = kind("versus").get(opponent) else {
+            continue;
+        };
+        let Some((all, best, _)) = general.get(&(name, choice)) else {
+            continue;
+        };
+        if told.get(&(opponent, name)) < Some(&MATCHUP_GAMES) || tally[0] < CHOICE_GAMES {
+            continue;
+        }
+        let harder = pulled(lane, usual, 50.0) - usual;
+        let expected = (pulled(all, usual, 50.0) + harder).clamp(0.05, 0.95);
+        let score = pulled(tally, expected, 30.0);
+        // Not a good choice, even if nothing else was tried often enough.
+        if score < usual + harder {
+            continue;
+        }
+        let of = found.entry(opponent).or_default().entry(name).or_default();
+        of.push((score, entry(name, best, tally)));
+    }
+    found
+        .into_iter()
+        .map(|(opponent, mut kinds)| {
+            let lane = kind("versus")[opponent];
+            let mut result = json!({"games": lane[0], "wins": lane[1]});
+            for name in AGAINST {
+                let mut list = kinds.remove(name).unwrap_or_default();
+                list.sort_by(|a, b| b.0.total_cmp(&a.0));
+                let best = list.into_iter().take(CHOICES).map(|(_, one)| one);
+                result[name] = best.collect();
+            }
+            (opponent.to_owned(), result)
+        })
+        .collect()
 }
 
 #[cfg(test)]

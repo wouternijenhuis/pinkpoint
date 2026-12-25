@@ -62,7 +62,8 @@ Off by default. Click the pink icon and choose **Turn on League companion**. It 
 - **Progress:** your last ten matches against the ten before, per role and champion, what often comes back, and your own goals.
 - **Champions:** your results over time, lane opponents, items, runes and all abilities.
 - **Runes & items:** make a rune page or an item set and save it in League. Pinkpoint changes only the sets that it made.
-- **Tier list, builds and counters:** only after you collect your own statistics, see below.
+- **Players:** find anybody on your server by Riot ID, or in the Challenger, Grandmaster and Master ladders. You see their ranks, champions and recent matches, as far as League shows them. Follow a player to find them back, for example a pro. Custom games and profiles that somebody hides are not shown.
+- **Tier list, duos, patch changes, builds and counters:** only after you collect your own statistics, see below.
 - **Lolalytics:** while you have a champion, a button opens its page in your browser, with your lane opponent as soon as that is clear.
 
 Pinkpoint changes something in League only when you click. It never accepts a match, picks or bans a champion, or shows names that League hides. It also does not look up the rank or recent matches of the players in your game, because Riot has not allowed that.
@@ -85,7 +86,14 @@ Each panel has its own switch, size and see-through level under **Settings**, an
 
 ### Your own statistics
 
-League has no win rates for everybody. The separate program in [`stats/`](stats/README.md) counts them from ranked and ARAM matches with your own Riot key. It is for your own use and is not in the download. Put it beside Pinkpoint and you can switch it on under **Tier list**. It then counts while Pinkpoint runs, and waits while you play. Expect a few days of counting before rare champions mean something.
+League has no win rates for everybody. The separate program in [`stats/`](stats/README.md) counts them from ranked and ARAM matches with your own Riot key. That gives you:
+
+- **Tier list** per role and for ARAM. In ARAM champion select, the bench shows how often each champion wins.
+- **Duos:** champions that win together in the bottom lane, or with the jungler, and how you do with the people you play with.
+- **Patch changes:** who wins or is picked more or less than in the patch before, and what Riot changed in base stats, cooldowns, costs, ranges and items. Most damage changes are only in Riot's patch notes, one click away.
+- **Builds and counters** per champion, with its best partners. Choose a lane opponent to see what wins most against that champion. Champion select offers the same build once your opponent is clear. **Top players** has recent builds of Challenger and Grandmaster players one by one, without saying who played.
+
+The program is for your own use and is not in the download. Put it beside Pinkpoint and you can switch it on under **Tier list**. It then counts while Pinkpoint runs, and waits while you play. Expect a few days of counting before rare champions mean something.
 
 You can give the result to a friend, who opens it under **Tier list**. It has only totals, nothing about players.
 

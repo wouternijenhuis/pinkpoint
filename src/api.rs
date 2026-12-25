@@ -2,6 +2,7 @@
 
 use crate::assets::Assets;
 use crate::companion::{self, Companion};
+use crate::http::Failure;
 use crate::lcu::{Lcu, now};
 use crate::updater::{self, Updater};
 use crate::{counter, shell, tray};
@@ -9,12 +10,12 @@ use pinkpoint::art::Colour;
 use pinkpoint::config::{Hotkey, Panel, SIZES, SOLIDS, Shape, usable_key};
 use pinkpoint::league::{self, RunePage};
 use pinkpoint::plans::Plans;
-use pinkpoint::{itemsets, profile, statistics};
+use pinkpoint::{itemsets, players, profile, statistics};
 use serde_json::{Value, json};
 use std::fs;
 use std::path::PathBuf;
 use std::ptr::null_mut;
-use std::sync::{Arc, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::UNIX_EPOCH;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -22,7 +23,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 /// Everything that the page itself consists of.
-const FILES: [(&str, &str, &str); 17] = [
+const FILES: [(&str, &str, &str); 20] = [
     ("", HTML, include_str!("../ui/index.html")),
     ("app.css", CSS, include_str!("../ui/app.css")),
     ("app.js", JS, include_str!("../ui/app.js")),
@@ -37,6 +38,9 @@ const FILES: [(&str, &str, &str); 17] = [
     ("match.js", JS, include_str!("../ui/match.js")),
     ("champions.js", JS, include_str!("../ui/champions.js")),
     ("tiers.js", JS, include_str!("../ui/tiers.js")),
+    ("duos.js", JS, include_str!("../ui/duos.js")),
+    ("patch.js", JS, include_str!("../ui/patch.js")),
+    ("players.js", JS, include_str!("../ui/players.js")),
     ("builds.js", JS, include_str!("../ui/builds.js")),
     ("plan.js", JS, include_str!("../ui/plan.js")),
     ("settings.js", JS, include_str!("../ui/settings.js")),
@@ -128,15 +132,30 @@ impl Api {
             ("GET", ["api", "match", id, puuid]) if is_puuid(puuid) => self.game(id, puuid),
             ("GET", ["api", "live"]) => Some(self.live()),
             ("GET", ["api", "champion", id]) => self.assets().champion(id.parse().ok()?),
-            ("GET", ["api", "mastery"]) => self.mastery(),
+            ("GET", ["api", "mastery"]) => self.mastery("local-player"),
+            ("GET", ["api", "mastery", puuid]) if is_puuid(puuid) => self.mastery(puuid),
+            ("GET", ["api", "players"]) => {
+                players::followed(&data_file(FOLLOWED)?).map(Value::Array)
+            }
+            ("POST", ["api", "players"]) => follow(&body()?),
+            ("POST", ["api", "players", "find"]) => self.find_player(&body()?),
+            ("GET", ["api", "ladder", queue, tier, from]) => {
+                self.ladder(queue, tier, from.parse().ok()?)
+            }
+            ("GET", ["api", "top", champion]) => top_builds(champion),
+            ("GET", ["api", "changes"]) => counted_file(CHANGES),
+            ("POST", ["api", "changes", "notes"]) => {
+                shell::open_url(PATCH_NOTES);
+                Some(json!({}))
+            }
             ("GET", ["api", "statistics", known]) => Some(shown_statistics(known)),
             ("POST", ["api", "statistics"]) => take_statistics(raw).map(|()| json!({})),
             ("POST", ["api", "statistics", "own"]) => {
-                fs::remove_file(statistics_file(SHARED)?).ok()?;
+                fs::remove_file(data_file(SHARED)?).ok()?;
                 Some(json!({}))
             }
             ("POST", ["api", "statistics", "show"]) => {
-                let file = statistics_file(OWN).filter(|file| file.is_file())?;
+                let file = data_file(OWN).filter(|file| file.is_file())?;
                 shell::show_file(&file);
                 Some(json!({}))
             }
@@ -226,18 +245,72 @@ impl Api {
     fn profile(&self, puuid: &str) -> Option<Value> {
         let lcu = self.lcu();
         let account = lcu.get(&format!("/lol-summoner/v2/summoners/puuid/{puuid}"))?;
+        if account["privacy"] == "PRIVATE" {
+            return Some(json!({"private": true}));
+        }
         let ranks = lcu.get(&format!("/lol-ranked/v1/ranked-stats/{puuid}"));
         let mut shown = profile::person(&account, &ranks.unwrap_or_default());
-        shown["matches"] = json!(lcu.recent_matches(puuid).unwrap_or_default());
+        let mut matches = lcu.recent_matches(puuid).unwrap_or_default();
+        // Riot only allows custom games to be shown to those who played them.
+        matches.retain(|one| one["custom"] != true);
+        shown["matches"] = json!(matches);
         shown["state"] = json!("other");
         Some(shown)
     }
 
+    /// The account with a Riot ID, on the server of the open account.
+    fn find_player(&self, wanted: &Value) -> Option<Value> {
+        let Some((name, tag)) = players::riot_id(wanted["id"].as_str()?) else {
+            return Some(json!({"problem": "form"}));
+        };
+        let (name, tag) = (players::encode(name), players::encode(tag));
+        let path = format!("/lol-summoner/v1/alias/lookup?gameName={name}&tagLine={tag}");
+        if !self.lcu().enabled() {
+            return Some(json!({"problem": "off"}));
+        }
+        let found = match self.lcu().ask(&path) {
+            Ok(found) => found,
+            // Too many questions at once says nothing about the player.
+            Err(Failure::Status(status)) if (400..500).contains(&status) && status != 429 => {
+                Value::Null
+            }
+            Err(_) if self.lcu().account().is_none() => return Some(json!({"problem": "closed"})),
+            Err(_) => return None,
+        };
+        Some(
+            match found["puuid"].as_str().filter(|puuid| is_puuid(puuid)) {
+                Some(puuid) => json!({"puuid": puuid}),
+                None => json!({"problem": "none"}),
+            },
+        )
+    }
+
+    /// Fifty players of the ladder that League itself shows.
+    fn ladder(&self, queue: &str, tier: &str, from: usize) -> Option<Value> {
+        if !players::QUEUES.contains(&queue) || !players::TIERS.contains(&tier) {
+            return None;
+        }
+        let lcu = self.lcu();
+        let answer = lcu.get(&format!("/lol-ranked/v1/apex-leagues/{queue}/{tier}"))?;
+        let (mut page, all) = players::ladder(&answer, from)?;
+        let ids: Vec<String> = page
+            .iter()
+            .filter_map(|one| one["summoner"].as_u64())
+            .map(|id| id.to_string())
+            .collect();
+        let names = lcu.get(&format!(
+            "/lol-summoner/v2/summoners?ids=%5B{}%5D",
+            ids.join(",")
+        ));
+        players::with_names(&mut page, &names.unwrap_or_default());
+        Some(json!({"players": page, "all": all}))
+    }
+
     /// Points per champion, highest first.
-    fn mastery(&self) -> Option<Value> {
-        let all = self
-            .lcu()
-            .get("/lol-champion-mastery/v1/local-player/champion-mastery")?;
+    fn mastery(&self, whose: &str) -> Option<Value> {
+        let all = self.lcu().get(&format!(
+            "/lol-champion-mastery/v1/{whose}/champion-mastery"
+        ))?;
         let mut list: Vec<Value> = all
             .as_array()?
             .iter()
@@ -485,7 +558,36 @@ const OWN: &str = "statistics.json";
 /// A count that somebody else made. It goes before the user's own until it is removed.
 const SHARED: &str = "statistics-shared.json";
 
-fn statistics_file(name: &str) -> Option<PathBuf> {
+/// Written by the `stats` program too: builds from the top of the ladder, and what a patch changed.
+const TOP_BUILDS: &str = "top-builds.json";
+const CHANGES: &str = "patch-changes.json";
+const FOLLOWED: &str = "players.json";
+/// Riot changes how the address of a single patch looks, so this is the list of them.
+const PATCH_NOTES: &str = "https://www.leagueoflegends.com/en-us/news/tags/patch-notes/";
+
+fn follow(wanted: &Value) -> Option<Value> {
+    static ALONE: Mutex<()> = Mutex::new(());
+    let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let file = data_file(FOLLOWED)?;
+    players::follow(&file, &wanted["player"], wanted["follow"].as_bool()?).map(Value::Array)
+}
+
+fn counted_file(name: &str) -> Option<Value> {
+    let all: Value = serde_json::from_slice(&fs::read(data_file(name)?).ok()?).ok()?;
+    (all["format"] == 1).then_some(all)
+}
+
+/// By role. Without a file or a match on this champion, there are no roles.
+fn top_builds(champion: &str) -> Option<Value> {
+    let champion: u32 = champion.parse().ok()?;
+    let mut all = counted_file(TOP_BUILDS).unwrap_or_default();
+    let mut roles = all["builds"][champion.to_string()].take();
+    // Nothing removes old ones while the counting is off.
+    players::drop_old(&mut roles, now());
+    Some(json!({"known": all["updated"].is_u64(), "platform": all["platform"], "roles": roles}))
+}
+
+fn data_file(name: &str) -> Option<PathBuf> {
     Some(shell::data_folder()?.join(name))
 }
 
@@ -493,7 +595,7 @@ fn statistics_file(name: &str) -> Option<PathBuf> {
 /// sent again when it is another one.
 fn shown_statistics(known: &str) -> Value {
     let written = |name: &str| {
-        let file = statistics_file(name)?;
+        let file = data_file(name)?;
         let at = fs::metadata(&file).ok()?.modified().ok()?;
         let at = at.duration_since(UNIX_EPOCH).ok()?.as_millis();
         Some((file, format!("{name}-{at}")))
@@ -522,7 +624,7 @@ fn shown_statistics(known: &str) -> Value {
 
 fn take_statistics(text: &[u8]) -> Option<()> {
     let all = statistics::read(text)?;
-    let file = statistics_file(SHARED)?;
+    let file = data_file(SHARED)?;
     let copy = file.with_extension("new");
     fs::create_dir_all(file.parent()?).ok()?;
     fs::write(&copy, all.to_string()).ok()?;

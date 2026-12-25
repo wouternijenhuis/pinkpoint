@@ -223,19 +223,21 @@ impl Lcu {
 
     /// A match with its timeline, which is `null` if League has none.
     fn full_match(&self, id: i64) -> Result<(Value, Value), Failure> {
-        let read = |kind: &str| {
-            let http = self.http().ok_or(Failure::Offline)?;
-            let client = self.client().ok_or(Failure::Offline)?;
-            let path = format!("/lol-match-history/v1/{kind}/{id}");
-            let answer = http.ask("GET", client.port, &path, &client.headers, "")?;
-            parse(&answer).ok_or(Failure::Wrong)
-        };
+        let read = |kind: &str| self.ask(&format!("/lol-match-history/v1/{kind}/{id}"));
         let game = read("games")?;
         match read("game-timelines") {
             Ok(timeline) => Ok((game, timeline)),
             Err(Failure::Status(404)) => Ok((game, Value::Null)),
             Err(failure) => Err(failure),
         }
+    }
+
+    /// Like `get`, but tells why there is no answer.
+    pub fn ask(&self, path: &str) -> Result<Value, Failure> {
+        let http = self.http().ok_or(Failure::Offline)?;
+        let client = self.client().ok_or(Failure::Offline)?;
+        let answer = http.ask("GET", client.port, path, &client.headers, "")?;
+        parse(&answer).ok_or(Failure::Wrong)
     }
 
     /// Something to ask Riot about: a recent match of the open account and who played in it. That

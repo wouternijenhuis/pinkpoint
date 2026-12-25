@@ -1,7 +1,8 @@
 // The list of matches with the details of one beside it.
 
-import { app, main, small, h, api, tell, picture, person, championName, queueName, count, clock, time, perMinute, ratio, kdaText, kda, wins, losses, tone, signed, day, counted, itemRow, select, scene, rankText, record, nothingYet } from "./core.js";
+import { app, main, small, h, api, tell, picture, person, championName, queueName, count, clock, time, perMinute, ratio, kdaText, kda, wins, losses, tone, signed, day, counted, itemRow, select, scene, rankText, record, nothingYet, thousands } from "./core.js";
 import { matchView } from "./match.js";
+import { followButton } from "./players.js";
 
 let filters = { queue: "", champion: "", custom: false };
 let selected = null;
@@ -150,13 +151,28 @@ function older(tools) {
   return place;
 }
 
+let mastery = { of: "", all: null };
+
+/** The champions somebody else has the most points on. */
+function mastered(puuid) {
+  const place = h("div", { className: "items wrap" });
+  const fill = () => place.replaceChildren(...(mastery.all || []).slice(0, 6).map((one) => h("a", { href: `#champions/${one.champion}`, title: `${championName(one.champion)}, ${thousands(one.points)} mastery points`, "aria-label": `${championName(one.champion)}, ${thousands(one.points)} mastery points` }, picture("champion", one.champion, "face middle"))));
+  if (mastery.of === puuid) fill();
+  else api(`mastery/${puuid}`).then((all) => {
+    if (!all || app.other?.puuid !== puuid) return;
+    mastery = { of: puuid, all };
+    fill();
+  });
+  return place;
+}
+
 /** Whose matches these are, if they are not the user's own. */
 function header(tools) {
-  const { name, tag, icon, ranks } = app.other;
+  const { puuid, name, tag, icon, ranks } = app.other;
   return h("div", { className: "filters" }, picture("profile", icon, "face"),
     h("div", { className: "grow" }, h("h1", { className: "big cut" }, name), h("p", { className: "quiet small cut" }, `#${tag}`)),
-    h("button", { className: "button", onclick: tools.goHome }, "Back to me"),
-    h("p", { className: "small quiet" }, ranks.filter((rank) => rank.tier).map((rank) => `${rank.name} ${rankText(rank)}, ${rank.lp} LP, ${record(rank)}`).join(" · ") || "Unranked"));
+    followButton({ puuid, name, tag, icon }, again), h("button", { className: "button", onclick: tools.goHome }, "Back to me"),
+    h("p", { className: "small quiet" }, ranks.filter((rank) => rank.tier).map((rank) => `${rank.name} ${rankText(rank)}, ${rank.lp} LP, ${record(rank)}`).join(" · ") || "Unranked"), mastered(puuid));
 }
 
 function choose(id, open) {

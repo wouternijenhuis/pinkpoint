@@ -3,6 +3,7 @@
 import { app, h, api, picture, championName, scene, rankText, record, wins, losses, counted, count, sum, kda, kdaText, thousands, rate, day, panel, meter, nothingYet } from "./core.js";
 import { recentRow } from "./matches.js";
 import { chart } from "./chart.js";
+import { people } from "./duos.js";
 
 const TIERS = ["IRON", "BRONZE", "SILVER", "GOLD", "PLATINUM", "EMERALD", "DIAMOND", "MASTER", "GRANDMASTER", "CHALLENGER"];
 const DIVISIONS = ["IV", "III", "II", "I"];
@@ -113,17 +114,8 @@ async function fillMastery(place) {
 
 /** People from the user's own team in more than one saved match. */
 function mates(matches, tools) {
-  const all = new Map();
-  for (const game of counted(matches)) {
-    for (const mate of game.mates || []) {
-      const one = all.get(mate.puuid) || { ...mate, games: 0, won: 0 };
-      one.games++;
-      one.won += game.result === "Win" ? 1 : 0;
-      all.set(mate.puuid, one);
-    }
-  }
-  const often = [...all.values()].filter((one) => one.games > 1 && one.name).sort((a, b) => b.games - a.games).slice(0, 5);
+  const often = people(matches).slice(0, 5);
   if (!often.length) return null;
   return panel("Played with", h("ul", { className: "lines" }, often.map((one) => h("li", null, h("button", { className: "link grow", onclick: () => tools.openPlayer(one.puuid) }, one.name),
-    h("span", { className: "quiet" }, `${one.won}W ${one.games - one.won}L`)))));
+    h("span", { className: "quiet" }, `${one.won}W ${one.games - one.won}L`)))), h("p", null, h("a", { className: "link", href: "#tiers/duos" }, "Compare them")));
 }
