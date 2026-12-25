@@ -1,4 +1,15 @@
-import { main, h, api, say, tell, empty, panel } from "./core.js";
+import { main, h, api, say, tell, empty, panel, select } from "./core.js";
+
+const PANELS = [
+  ["runes", "Runes in champion select", "Beside the League client"],
+  ["numbers", "Your numbers", "CS, KDA and gold, beside your own average"],
+  ["timers", "Dragon and Baron", "Counted from the kills that the game announces to everyone"],
+  ["skills", "Skill order", "The one you chose, with your level marked"],
+  ["build", "Item set", "The one you chose, with a tick at what you carry"],
+  ["notes", "Your notes", "About your champion and your lane opponent"],
+];
+/** Ctrl+Alt+P belongs to the cursor. */
+const KEYS = [..."ABCDEFGHIJKLMNOQRSTUVWXYZ0123456789"];
 
 let before = "";
 let moving = false;
@@ -69,12 +80,20 @@ export async function draw(tools, known) {
     h("input", { type: "checkbox", role: "switch", id, checked: settings[id], onchange: (event) => change(id, event.target.checked) }));
   const choice = (id, legend, all, swatch) => h("fieldset", null, h("legend", { className: "strong" }, legend), h("div", { className: "choices" }, all.map((value) => h("label", null,
     h("input", { type: "radio", name: id, id: `${id}-${value}`, value, checked: settings[id] === value, onchange: () => change(id, value) }), swatch && h("span", { className: `swatch ${value.toLowerCase()}` }), value))));
+  const list = (id, label, all, text) => select(id, label, all.map((value) => [value, text(value)]), settings[id], (value) => change(id, value));
+  const key = (name, label) => {
+    const id = `hotkey_${name}`;
+    return h("div", { className: "setting" }, h("span", null, h("span", { className: "strong" }, label), settings[`taken_${name}`] && h("span", { className: "small", role: "alert" }, h("br"), `Another program uses Ctrl+Alt+${settings[id]}. Choose another key.`)),
+      select(id, label, [["", "No key"], ...KEYS.filter((one) => one !== settings[`hotkey_${name === "panels" ? "notes" : "panels"}`]).map((one) => [one, `Ctrl+Alt+${one}`])], settings[id], (value) => change(id, value)));
+  };
   main.replaceChildren(h("div", { className: "page plain settings" }, h("h1", null, "Settings"),
     updates(settings, toggle, tools),
     panel("Companion", h("div", null, toggle("companion", "League companion", "Matches, runes and in-game numbers, read from League on this PC"), toggle("autostart", "Start with Windows", "Pinkpoint waits in the tray"))),
-    panel("Small panels", h("div", null, toggle("panel_runes", "Runes in champion select", "Beside the League client"), toggle("panel_numbers", "Your numbers in the game", "CS, KDA and gold"), toggle("panel_timers", "Dragon and Baron in the game", "Counted from the kills that the game announces to everyone")),
+    panel("Small panels", h("div", null, PANELS.map(([name, label, text]) => h("div", { className: "setting-group" }, toggle(`panel_${name}`, label, text),
+      settings[`panel_${name}`] && h("div", { className: "row fine" }, list(`size_${name}`, `Size of ${label.toLowerCase()}`, settings.sizes, (value) => `${value}% size`), list(`solid_${name}`, `See-through level of ${label.toLowerCase()}`, settings.solids, (value) => `${100 - value}% see-through`))))),
+      h("div", null, h("p", { className: "strong" }, "Hotkeys in the game"), key("panels", "Hide or show all panels"), key("notes", "Hide or show your notes")),
       moving ? h("div", { className: "note" }, h("p", { className: "grow", role: "status" }, "Drag the panels where you want them."), h("button", { id: "back", className: "button", onclick: () => panels("back") }, "Usual places"), h("button", { id: "move", className: "button main", onclick: () => panels("stay") }, "Done"))
-        : h("div", { className: "row" }, h("button", { id: "move", className: "button", onclick: () => panels("move") }, "Move the panels"), h("p", { className: "quiet small" }, "In the game they need borderless or windowed mode."))),
+        : h("div", { className: "row" }, h("button", { id: "move", className: "button", onclick: () => panels("move") }, "Move the panels"), h("p", { className: "quiet small" }, "In the game they need borderless or windowed mode. Choose your skill order, items and notes in champion select, or on the page of a champion."))),
     panel("Cursor", toggle("enabled", "Pinkpoint cursor", "Also with Ctrl+Alt+P"), choice("colour", "Colour", settings.colours, true), choice("shape", "In games", settings.shapes, false)),
     panel("About", h("p", { className: "quiet" }, "Your matches and settings stay on this PC. The app talks to League, and changes something there only when you click. It goes online only to look for updates and to download them from GitHub."),
       h("p", { className: "quiet small" }, "Pinkpoint isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games, and all associated properties are trademarks or registered trademarks of Riot Games, Inc."))));

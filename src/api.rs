@@ -1,25 +1,26 @@
 //! Answers what the page in the window asks for. Runs on worker threads.
 
+use crate::assets::Assets;
 use crate::companion::{self, Companion};
 use crate::lcu::{Lcu, now};
 use crate::updater::{self, Updater};
 use crate::{shell, tray};
 use pinkpoint::art::Colour;
-use pinkpoint::config::{Panel, Shape};
+use pinkpoint::config::{Hotkey, Panel, SIZES, SOLIDS, Shape, usable_key};
 use pinkpoint::league::RunePage;
+use pinkpoint::plans::Plans;
 use pinkpoint::{itemsets, profile};
 use serde_json::{Value, json};
 use std::fs;
 use std::ptr::null_mut;
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, MutexGuard, PoisonError};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_COMMAND,
 };
 
 /// Everything that the page itself consists of.
-const FILES: [(&str, &str, &str); 13] = [
+const FILES: [(&str, &str, &str); 14] = [
     ("", HTML, include_str!("../ui/index.html")),
     ("app.css", CSS, include_str!("../ui/app.css")),
     ("app.js", JS, include_str!("../ui/app.js")),
@@ -32,15 +33,12 @@ const FILES: [(&str, &str, &str); 13] = [
     ("champions.js", JS, include_str!("../ui/champions.js")),
     ("tiers.js", JS, include_str!("../ui/tiers.js")),
     ("builds.js", JS, include_str!("../ui/builds.js")),
+    ("plan.js", JS, include_str!("../ui/plan.js")),
     ("settings.js", JS, include_str!("../ui/settings.js")),
 ];
 const HTML: &str = "text/html; charset=utf-8";
 const CSS: &str = "text/css; charset=utf-8";
 const JS: &str = "text/javascript; charset=utf-8";
-
-const PICTURES: [&str; 8] = [
-    "champion", "item", "rune", "style", "spell", "profile", "splash", "ability",
-];
 
 pub struct Reply {
     pub found: bool,
@@ -75,15 +73,6 @@ pub struct Api {
     updater: Arc<Updater>,
     /// The main window, which carries out changes to the settings.
     owner: isize,
-    catalog: Mutex<Option<Names>>,
-}
-
-struct Names {
-    /// When League did not answer.
-    failed: Instant,
-    /// Whether League answered. If not, this is the copy from disk, and League is asked again.
-    fresh: bool,
-    catalog: Option<Arc<Value>>,
 }
 
 /// An account number that is safe to use in an address.
@@ -100,7 +89,6 @@ impl Api {
             companion,
             updater,
             owner: owner as isize,
-            catalog: Mutex::new(None),
         }
     }
 
@@ -126,12 +114,14 @@ impl Api {
     fn data(&self, method: &str, parts: &[&str], body: &[u8]) -> Option<Value> {
         let body = || serde_json::from_slice::<Value>(body).ok();
         match (method, parts) {
-            ("GET", ["api", "catalog"]) => self.catalog().map(|catalog| (*catalog).clone()),
+            ("GET", ["api", "catalog"]) => {
+                self.assets().catalog().map(|catalog| (*catalog).clone())
+            }
             ("GET", ["api", "profile"]) => Some(self.own_profile()),
             ("GET", ["api", "profile", puuid]) if is_puuid(puuid) => self.profile(puuid),
             ("GET", ["api", "match", id, puuid]) if is_puuid(puuid) => self.game(id, puuid),
             ("GET", ["api", "live"]) => Some(self.live()),
-            ("GET", ["api", "champion", id]) => self.champion(id.parse().ok()?),
+            ("GET", ["api", "champion", id]) => self.assets().champion(id.parse().ok()?),
             ("GET", ["api", "mastery"]) => self.mastery(),
             ("GET", ["api", "statistics"]) => Some(self.statistics()),
             ("GET", ["api", "runes", champion, position]) => self.runes(champion, position),
@@ -143,6 +133,18 @@ impl Api {
             ("POST", ["api", "itemsets", "remove"]) => {
                 let set = body()?;
                 self.change_item_sets(|all| itemsets::without_set(all, set["uid"].as_str()?, now()))
+            }
+            ("GET", ["api", "plan", champion]) => {
+                let champion = champion.parse().ok()?;
+                let mut plans = self.plans();
+                // An empty answer would hide what is saved, and a new note would replace it.
+                plans.load().then(|| plans.plan(champion))
+            }
+            ("POST", ["api", "plan", champion]) => {
+                let (champion, change) = (champion.parse().ok()?, body()?);
+                let mut plans = self.plans();
+                plans.change(champion, &change)?;
+                Some(plans.plan(champion))
             }
             ("POST", ["api", "setup"]) => self.save_setup(&body()?),
             ("POST", ["api", "ready"]) => self.answer_ready(&body()?),
@@ -215,112 +217,12 @@ impl Api {
         profile::detail(&game, &timeline.unwrap_or_default(), puuid)
     }
 
-    /// Kept on disk as well, so stored matches are readable while League is closed.
-    fn catalog(&self) -> Option<Arc<Value>> {
-        let mut held = self.catalog.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(names) = &*held
-            && (names.fresh || names.failed.elapsed() < Duration::from_secs(5))
-        {
-            return names.catalog.clone();
-        }
-        let folder = shell::data_folder()?;
-        let file = folder.join("catalog.json");
-        let stored = fs::read(&file)
-            .ok()
-            .and_then(|text| serde_json::from_slice::<Value>(&text).ok())
-            .filter(|catalog| catalog["format"] == profile::CATALOG_FORMAT);
-        let answer = self.ask_catalog();
-        let fresh = answer.is_some();
-        if let Some(catalog) = &answer {
-            // Pictures and champions can change with a patch.
-            if stored
-                .as_ref()
-                .is_none_or(|old| old["patch"] != catalog["patch"])
-            {
-                let _ = fs::remove_dir_all(folder.join("images"));
-                let _ = fs::remove_dir_all(folder.join("champions"));
-            }
-            let _ = fs::create_dir_all(&folder);
-            let _ = fs::write(&file, catalog.to_string());
-        }
-        let catalog = answer.or(stored).map(Arc::new);
-        // Asking is slow only when League should answer and does not. While it is off or closed,
-        // nothing is remembered, so the names are there as soon as it is back.
-        *held = (fresh || self.lcu().reachable()).then(|| Names {
-            failed: Instant::now(),
-            fresh,
-            catalog: catalog.clone(),
-        });
-        catalog
-    }
-
-    fn ask_catalog(&self) -> Option<Value> {
-        let lcu = self.lcu();
-        let asset = |name: &str| lcu.get(&format!("/lol-game-data/assets/v1/{name}.json"));
-        let mut catalog = profile::catalog(
-            &asset("champion-summary")?,
-            &asset("items")?,
-            &asset("perks")?,
-            &lcu.get("/lol-perks/v1/styles")?,
-            &asset("summoner-spells")?,
-            &asset("queues")?,
-        );
-        let version = lcu.get("/lol-patch/v1/game-version").unwrap_or_default();
-        let parts: Vec<&str> = version.as_str().unwrap_or("").split('.').take(2).collect();
-        catalog["patch"] = json!(parts.join("."));
-        Some(catalog)
-    }
-
-    fn champion(&self, id: u32) -> Option<Value> {
-        let folder = shell::data_folder()?.join("champions");
-        let file = folder.join(format!("{id}.json"));
-        if let Some(known) = fs::read(&file)
-            .ok()
-            .and_then(|text| serde_json::from_slice(&text).ok())
-        {
-            return Some(known);
-        }
-        let answer = self
-            .lcu()
-            .get(&format!("/lol-game-data/assets/v1/champions/{id}.json"))?;
-        let champion = profile::champion(&answer)?;
-        let _ = fs::create_dir_all(&folder);
-        let _ = fs::write(&file, champion.to_string());
-        Some(champion)
-    }
-
-    /// Where League keeps a picture. An ability is its champion times ten, plus its place.
-    fn picture_path(&self, kind: &str, id: u32) -> Option<String> {
-        let path = match kind {
-            "profile" => return Some(format!("/lol-game-data/assets/v1/profile-icons/{id}.jpg")),
-            "splash" => self.champion(id)?["splash"].clone(),
-            "ability" => self.champion(id / 10)?["abilities"][(id % 10) as usize]["icon"].clone(),
-            "champion" | "item" | "rune" | "style" | "spell" => {
-                self.catalog()?[kind][id.to_string()]["icon"].clone()
-            }
-            _ => return None,
-        };
-        path.as_str()
-            .filter(|path| path.starts_with("/lol-game-data/assets/"))
-            .map(str::to_owned)
+    fn assets(&self) -> &Assets {
+        &self.companion.assets
     }
 
     fn picture(&self, kind: &str, id: &str) -> Option<Reply> {
-        let id: u32 = id.parse().ok()?;
-        if !PICTURES.contains(&kind) {
-            return None;
-        }
-        let folder = shell::data_folder()?.join("images").join(kind);
-        let file = folder.join(id.to_string());
-        let picture = if let Ok(picture) = fs::read(&file) {
-            picture
-        } else {
-            let path = self.picture_path(kind, id)?;
-            let picture = self.lcu().bytes("GET", &path, "")?;
-            let _ = fs::create_dir_all(&folder);
-            let _ = fs::write(&file, &picture);
-            picture
-        };
+        let picture = self.assets().picture(kind, id.parse().ok()?)?;
         let kind = if picture.starts_with(&[0xff, 0xd8]) {
             "image/jpeg"
         } else {
@@ -330,6 +232,10 @@ impl Api {
             keep: true,
             ..Reply::new(kind, picture)
         })
+    }
+
+    fn plans(&self) -> MutexGuard<'_, Plans> {
+        self.companion.plans()
     }
 
     /// Riot's own recommendations for a champion, outside champion select.
@@ -348,7 +254,7 @@ impl Api {
     fn save_setup(&self, wanted: &Value) -> Option<Value> {
         let champion = wanted["champion"].as_i64()?;
         let page = RunePage::from_window(&wanted["page"])?;
-        let name = self.catalog()?["champion"][champion.to_string()]["name"].clone();
+        let name = self.assets().catalog()?["champion"][champion.to_string()]["name"].clone();
         let note = companion::save_setup(self.lcu(), champion, name.as_str()?, &page);
         Some(json!({"note": note}))
     }
@@ -371,7 +277,9 @@ impl Api {
     }
 
     fn item_sets(&self) -> Option<Value> {
-        Some(itemsets::describe(&self.stored_item_sets()?.1))
+        let sets = itemsets::describe(&self.stored_item_sets()?.1);
+        self.plans().follow(&sets);
+        Some(sets)
     }
 
     /// The address of the player's item sets, and what is in it.
@@ -402,6 +310,7 @@ impl Api {
             );
         }
         let sets = itemsets::describe(&after);
+        self.plans().follow(&sets);
         Some(json!({"sets": sets, "saved": sets == itemsets::describe(&wanted)}))
     }
 
@@ -426,6 +335,29 @@ impl Api {
             .position(|panel| name.strip_prefix("panel_") == Some(panel.name()));
         if let Some(panel) = panel {
             self.command(tray::ID_PANEL + panel)?;
+            return Some(self.settings());
+        }
+        // The size, the see-through level and the hotkeys are choices from a list.
+        let choice = |start: &str, all: &[i32], id: usize| {
+            let name = name.strip_prefix(start)?;
+            let panel = Panel::ALL.iter().position(|panel| panel.name() == name)?;
+            let step = all.iter().position(|one| one.to_string() == value)?;
+            Some(id + panel * all.len() + step)
+        };
+        let hotkey = || {
+            let name = name.strip_prefix("hotkey_")?;
+            let hotkey = Hotkey::ALL.iter().position(|one| one.name() == name)?;
+            let key = value.chars().next();
+            if key.is_some_and(|key| !usable_key(key)) || value.len() > 1 {
+                return None;
+            }
+            Some(tray::ID_HOTKEY + hotkey * 256 + key.map_or(0, |key| key as usize))
+        };
+        let id = choice("size_", &SIZES, tray::ID_SIZE)
+            .or_else(|| choice("solid_", &SOLIDS, tray::ID_SOLID))
+            .or_else(hotkey);
+        if let Some(id) = id {
+            self.command(id)?;
             return Some(self.settings());
         }
         let id = match name {
@@ -468,10 +400,9 @@ impl Api {
 
     fn settings(&self) -> Value {
         let config = shell::load_config();
-        json!({
-            "panel_runes": config.panel(Panel::Runes).shown,
-            "panel_numbers": config.panel(Panel::Numbers).shown,
-            "panel_timers": config.panel(Panel::Timers).shown,
+        let mut settings = json!({
+            "sizes": SIZES,
+            "solids": SOLIDS,
             "enabled": config.enabled,
             "companion": config.companion,
             "autostart": shell::starts_with_windows(),
@@ -482,7 +413,19 @@ impl Api {
             "updates": config.updates,
             "update": self.updater.describe(),
             "version": env!("CARGO_PKG_VERSION"),
-        })
+        });
+        for panel in Panel::ALL {
+            let (name, choice) = (panel.name(), config.panel(panel));
+            settings[format!("panel_{name}")] = json!(choice.shown);
+            settings[format!("size_{name}")] = json!(choice.size.to_string());
+            settings[format!("solid_{name}")] = json!(choice.solid.to_string());
+        }
+        for (hotkey, key) in Hotkey::ALL.iter().zip(config.hotkeys) {
+            let name = hotkey.name();
+            settings[format!("hotkey_{name}")] = json!(key.map(String::from).unwrap_or_default());
+            settings[format!("taken_{name}")] = json!(key.is_some_and(shell::is_hotkey_taken));
+        }
+        settings
     }
 }
 

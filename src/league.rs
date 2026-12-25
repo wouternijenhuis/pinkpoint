@@ -1,5 +1,6 @@
 //! Understands what League's own local services report. Nothing here talks to them.
 
+use crate::profile::Usual;
 use serde_json::{Value, json};
 
 /// What the first version called its rune page.
@@ -312,17 +313,30 @@ pub fn lolalytics_url(champion: &str, enemy: Option<&str>) -> String {
 /// What is known about the running game.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Game {
-    /// CS, KDA and gold, one line each, for the panel in the game.
-    pub lines: Vec<String>,
+    /// CS, KDA and gold, with more about each, for the panel in the game.
+    pub lines: Vec<(String, String)>,
     /// Dragon and Baron, also for the panel. Empty outside Summoner's Rift.
     pub timers: Vec<String>,
     pub url: Option<String>,
+    /// League's own names of the user's champion and of the lane opponent.
+    pub champion: String,
+    pub enemy: Option<String>,
+    pub level: i64,
+    /// What the user carries.
+    pub items: Vec<i64>,
     /// The same and more, for the window.
     pub detail: Value,
 }
 
-/// Reads four answers of the Live Client Data API. `None` while loading or spectating.
-pub fn game(active: &Value, players: &Value, stats: &Value, events: &Value) -> Option<Game> {
+/// Reads four answers of the Live Client Data API. `None` while loading or spectating. `usual` tells
+/// what the user does on average with a champion.
+pub fn game(
+    active: &Value,
+    players: &Value,
+    stats: &Value,
+    events: &Value,
+    usual: impl FnOnce(&str) -> Option<Usual>,
+) -> Option<Game> {
     let id = active["riotId"].as_str().filter(|id| !id.is_empty())?;
     let players = players.as_array()?;
     let me = players.iter().find(|player| player["riotId"] == id)?;
@@ -331,23 +345,43 @@ pub fn game(active: &Value, players: &Value, stats: &Value, events: &Value) -> O
 
     let cs = score("creepScore");
     let per_minute = cs as f64 / (time / 60.0).max(1.0);
+    let champion = internal_name(me).unwrap_or("").to_owned();
+    let mode = stats["gameMode"].as_str().unwrap_or("");
+    // Other modes have different timers, and nothing to compare with.
+    let rift = matches!(mode, "CLASSIC" | "PRACTICETOOL" | "SWIFTPLAY")
+        && stats["mapNumber"].as_i64() == Some(SUMMONERS_RIFT);
+    let usual = if rift { usual(&champion) } else { None };
+    let beside = |now: String, usual: Option<f64>| match usual {
+        Some(usual) => format!("{now} · avg {usual:.1}"),
+        None => now,
+    };
+    let [kills, deaths, assists] = ["kills", "deaths", "assists"].map(score);
+    let kda = (kills + assists) as f64 / deaths.max(1) as f64;
+    let gold = active["currentGold"].as_f64().unwrap_or(0.0);
     let lines = vec![
-        format!("CS {cs}  ({per_minute:.1}/min)"),
-        format!(
-            "KDA {}/{}/{}",
-            score("kills"),
-            score("deaths"),
-            score("assists")
+        (
+            format!("CS {cs}"),
+            beside(
+                format!("{per_minute:.1}/min"),
+                usual.as_ref().map(|one| one.cs),
+            ),
         ),
-        format!("Gold {:.0}", active["currentGold"].as_f64().unwrap_or(0.0)),
+        (
+            format!("KDA {kills}/{deaths}/{assists}"),
+            beside(format!("{kda:.1}"), usual.as_ref().map(|one| one.kda)),
+        ),
+        (format!("Gold {gold:.0}"), String::new()),
     ];
-    let mut objectives = Vec::new();
-    // Other modes have different timers.
-    let standard = matches!(stats["gameMode"].as_str(), Some("CLASSIC" | "PRACTICETOOL"));
-    if standard && stats["mapNumber"].as_i64() == Some(SUMMONERS_RIFT) {
+    let objectives = if rift {
         let events = events["Events"].as_array().map_or(&[][..], Vec::as_slice);
-        objectives = objective_times(events, players).to_vec();
-    }
+        if mode == "SWIFTPLAY" {
+            swiftplay_times(events)
+        } else {
+            objective_times(events, players).to_vec()
+        }
+    } else {
+        Vec::new()
+    };
     let timers = objectives
         .iter()
         .map(|(name, spawn)| {
@@ -371,13 +405,6 @@ pub fn game(active: &Value, players: &Value, stats: &Value, events: &Value) -> O
     let url = internal_name(me).map(|name| lolalytics_url(name, enemy.and_then(internal_name)));
     let shown = |player: &Value| {
         let score = |name: &str| player["scores"][name].as_f64().unwrap_or(0.0) as i64;
-        let mut items: Vec<(i64, i64)> = player["items"]
-            .as_array()
-            .map_or(&[][..], Vec::as_slice)
-            .iter()
-            .filter_map(|item| Some((item["slot"].as_i64()?, item["itemID"].as_i64()?)))
-            .collect();
-        items.sort_unstable();
         json!({
             "me": std::ptr::eq(player, me),
             "ours": player["team"] == me["team"],
@@ -390,7 +417,7 @@ pub fn game(active: &Value, players: &Value, stats: &Value, events: &Value) -> O
             "assists": score("assists"),
             "cs": score("creepScore"),
             "vision": score("wardScore"),
-            "items": items.into_iter().map(|(_, id)| id).collect::<Vec<_>>(),
+            "items": carried(player),
         })
     };
     let ability = |key: &str| {
@@ -401,7 +428,7 @@ pub fn game(active: &Value, players: &Value, stats: &Value, events: &Value) -> O
     let detail = json!({
         "time": time as i64,
         "mode": stats["gameMode"],
-        "gold": active["currentGold"].as_f64().unwrap_or(0.0) as i64,
+        "gold": gold as i64,
         "level": active["level"],
         "skills": {"Q": ability("Q"), "W": ability("W"), "E": ability("E"), "R": ability("R")},
         "players": players.iter().map(shown).collect::<Vec<_>>(),
@@ -414,8 +441,24 @@ pub fn game(active: &Value, players: &Value, stats: &Value, events: &Value) -> O
         lines,
         timers,
         url,
+        champion,
+        enemy: enemy.and_then(internal_name).map(str::to_owned),
+        level: active["level"].as_i64().unwrap_or(0),
+        items: carried(me),
         detail,
     })
+}
+
+/// Items of a player, in the order of the slots.
+fn carried(player: &Value) -> Vec<i64> {
+    let mut items: Vec<(i64, i64)> = player["items"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice)
+        .iter()
+        .filter_map(|item| Some((item["slot"].as_i64()?, item["itemID"].as_i64()?)))
+        .collect();
+    items.sort_unstable();
+    items.into_iter().map(|(_, id)| id).collect()
 }
 
 /// Writes down items and skills while a game runs, because League's history does not tell their
@@ -469,6 +512,23 @@ fn internal_name(player: &Value) -> Option<&str> {
         .filter(|name| !name.is_empty())
 }
 
+/// The times that Riot publishes for Swiftplay. The drakes, and Baron after its first kill, are left
+/// out because Riot does not tell when they return.
+fn swiftplay_times(events: &[Value]) -> Vec<(&'static str, f64)> {
+    let last = |wanted: &dyn Fn(&Value) -> bool| {
+        let times = events.iter().filter(|event| wanted(event));
+        times
+            .filter_map(|event| event["EventTime"].as_f64())
+            .next_back()
+    };
+    let elder = last(&|event| event["EventName"] == "DragonKill" && event["DragonType"] == "Elder");
+    let mut times = vec![("Elder", elder.map_or(15.0 * 60.0, |at| at + 6.0 * 60.0))];
+    if last(&|event| event["EventName"] == "BaronKill").is_none() {
+        times.push(("Baron", 12.0 * 60.0));
+    }
+    times
+}
+
 /// When dragon and Baron appear, in seconds. Counts from the kills that the game announces to
 /// everyone.
 fn objective_times(events: &[Value], players: &[Value]) -> [(&'static str, f64); 2] {
@@ -509,6 +569,20 @@ fn objective_times(events: &[Value], players: &[Value]) -> [(&'static str, f64);
         }
     }
     [(dragon, dragon_at), ("Baron", baron_at)]
+}
+
+/// Some items get another number once they are complete. They still count as the item in the set.
+pub fn owns(items: &[i64], wanted: i64) -> bool {
+    items.iter().any(|&item| {
+        let first = match item {
+            3040 => 3003,
+            3042 => 3004,
+            3121 => 3119,
+            3866 | 3867 | 3869 | 3870 | 3871 | 3876 | 3877 => 3865,
+            _ => item,
+        };
+        item == wanted || first == wanted
+    })
 }
 
 #[cfg(test)]
@@ -640,7 +714,7 @@ mod tests {
                    "scores": {"kills": 3, "deaths": 1, "assists": 5, "creepScore": 80}})
         };
         game(
-            &json!({"riotId": "Me#EUW", "currentGold": 1250.4,
+            &json!({"riotId": "Me#EUW", "currentGold": 1250.4, "level": 9,
                     "abilities": {"Q": {"abilityLevel": 3}, "Passive": {}}}),
             &json!([
                 player("Foe", "CHAOS", "Teemo"),
@@ -648,13 +722,21 @@ mod tests {
             ]),
             &json!({"gameTime": time, "gameMode": mode, "mapNumber": 11}),
             &json!({"Events": events}),
+            |_| Some(Usual { cs: 6.84, kda: 3.0 }),
         )
     }
 
     #[test]
     fn shows_numbers_and_first_spawns() {
         let game = sample(240.0, "CLASSIC", json!([])).unwrap();
-        assert_eq!(game.lines, ["CS 80  (20.0/min)", "KDA 3/1/5", "Gold 1250"]);
+        let lines = [
+            ("CS 80", "20.0/min · avg 6.8"),
+            ("KDA 3/1/5", "8.0 · avg 3.0"),
+            ("Gold 1250", ""),
+        ];
+        assert_eq!(game.lines, lines.map(|(a, b)| (a.to_owned(), b.to_owned())));
+        assert_eq!((game.level, game.items), (9, vec![1054, 3047]));
+        assert_eq!(game.enemy.as_deref(), Some("Teemo"));
         assert_eq!(game.timers, ["Dragon 1:00", "Baron 16:00"]);
         let me = &game.detail["players"][1];
         assert_eq!(
@@ -668,8 +750,21 @@ mod tests {
             game.url.as_deref(),
             Some("https://lolalytics.com/lol/malphite/vs/teemo/build/")
         );
-        let other = sample(240.0, "SWIFTPLAY", json!([])).unwrap();
+        let other = sample(240.0, "ARAM", json!([])).unwrap();
         assert!(other.timers.is_empty());
+        assert_eq!(other.lines[0].1, "20.0/min");
+    }
+
+    #[test]
+    fn knows_only_the_published_times_of_swiftplay() {
+        let timers = |time, events| sample(time, "SWIFTPLAY", events).unwrap().timers;
+        assert_eq!(timers(240.0, json!([])), ["Elder 11:00", "Baron 8:00"]);
+        let events = json!([
+            {"EventName": "DragonKill", "EventTime": 400, "DragonType": "Fire"},
+            {"EventName": "BaronKill", "EventTime": 800},
+            {"EventName": "DragonKill", "EventTime": 1000, "DragonType": "Elder"},
+        ]);
+        assert_eq!(timers(1000.0, events), ["Elder 6:00"]);
     }
 
     #[test]
@@ -765,10 +860,16 @@ mod tests {
     #[test]
     fn stays_quiet_without_a_player() {
         let error = json!({"errorCode": "RESOURCE_NOT_FOUND"});
-        assert_eq!(game(&error, &error, &error, &error), None);
+        assert_eq!(game(&error, &error, &error, &error, |_| None), None);
         assert_eq!(
-            game(&json!({"riotId": ""}), &json!([]), &error, &error),
+            game(&json!({"riotId": ""}), &json!([]), &error, &error, |_| None),
             None
         );
+    }
+
+    #[test]
+    fn complete_items_count_as_the_chosen_one() {
+        assert!(owns(&[3042], 3004) && owns(&[3042], 3042) && owns(&[3867], 3865));
+        assert!(!owns(&[3004], 3042) && !owns(&[], 3004));
     }
 }

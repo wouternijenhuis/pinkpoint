@@ -2,11 +2,13 @@
 
 use crate::companion::{Companion, View, WM_COMPANION};
 use crate::overlay::Overlay;
-use crate::panel::{self, Content, Icon, Row, WM_PANEL, WM_PLACED};
+use crate::panel::{self, Content, Icon, Item, Row, WM_PANEL, WM_PLACED};
 use crate::updater::{self, Updater, WM_UPDATE};
 use crate::{shell, system, tray, window};
 use pinkpoint::art::Colour;
-use pinkpoint::config::{Config, LEAGUE, Panel, PanelChoice, Shape};
+use pinkpoint::config::{
+    Config, Hotkey, LEAGUE, Panel, PanelChoice, SIZES, SOLIDS, Shape, usable_key,
+};
 use std::cell::{Cell, RefCell};
 use std::env;
 use std::ptr::{null, null_mut};
@@ -21,7 +23,7 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::{CreateMutexW, Sleep};
 use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey,
+    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey,
 };
 use windows_sys::Win32::UI::Shell::NIN_BALLOONUSERCLICK;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -37,7 +39,12 @@ use windows_sys::w;
 /// The window of the League client, outside the game itself.
 const LEAGUE_CLIENT: &str = "LeagueClientUx.exe";
 
+/// Numbers of the hotkeys. Those of the panels are counted up from the second one.
+const CURSOR_KEY: i32 = 1;
+const PANEL_KEYS: i32 = 2;
+
 struct App {
+    window: HWND,
     config: Config,
     overlay: Overlay,
     /// The last program in front that was not the taskbar or Pinkpoint.
@@ -52,6 +59,10 @@ struct App {
     updater: Option<Arc<Updater>>,
     /// What the panel shows, so that a click means what the user saw.
     view: View,
+    /// Panels that a hotkey hid, until the next game. In the order of `Panel::ALL`.
+    hidden: [bool; Panel::ALL.len()],
+    /// The letters that Windows gave to us, in the order of `Hotkey::ALL`.
+    held: [Option<char>; Hotkey::ALL.len()],
 }
 
 impl App {
@@ -65,15 +76,17 @@ impl App {
                 .is_some_and(|app| self.config.has_game(app))
     }
 
+    fn is_in_front(&self, exe: &str) -> bool {
+        self.in_front
+            && self
+                .last_app
+                .as_ref()
+                .is_some_and(|app| app.eq_ignore_ascii_case(exe))
+    }
+
     /// The panels belong to League and are only there while League is in front.
     fn panels(&self) -> Vec<Content> {
-        let in_front = |exe: &str| {
-            self.in_front
-                && self
-                    .last_app
-                    .as_ref()
-                    .is_some_and(|app| app.eq_ignore_ascii_case(exe))
-        };
+        let in_front = |exe: &str| self.is_in_front(exe);
         let rows = |panel: Panel| match (&self.view, panel) {
             (
                 View::Draft {
@@ -104,11 +117,15 @@ impl App {
                 Row::Title("Companion is on".into()),
                 Row::Text((*text).into()),
             ],
-            (View::Game(game), Panel::Numbers) if in_front(LEAGUE) => {
-                lines(&[Icon::Minion, Icon::Fight, Icon::Gold], &game.lines)
-            }
-            (View::Game(game), Panel::Timers) if in_front(LEAGUE) => {
-                lines(&[Icon::Dragon, Icon::Baron], &game.timers)
+            (View::Game(game, prepared), _) if in_front(LEAGUE) && !self.hidden[panel as usize] => {
+                match panel {
+                    Panel::Runes => Vec::new(),
+                    Panel::Numbers => numbers(&game.lines),
+                    Panel::Timers => timers(&game.timers),
+                    Panel::Skills => skills(prepared.skills.as_deref(), game.level),
+                    Panel::Build => build(&prepared.build),
+                    Panel::Notes => notes(&prepared.notes),
+                }
             }
             _ => Vec::new(),
         };
@@ -124,13 +141,24 @@ impl App {
                 Row::Text("Drag to move".into()),
             ],
             Panel::Numbers => {
-                let example = ["CS 184  (7.2/min)", "KDA 3/1/5", "Gold 1250"].map(String::from);
-                lines(&[Icon::Minion, Icon::Fight, Icon::Gold], &example)
+                let example = [
+                    ("CS 184", "7.2/min · avg 6.8"),
+                    ("KDA 3/1/5", "8.0 · avg 3.1"),
+                    ("Gold 1250", ""),
+                ];
+                numbers(&example.map(|(now, more)| (now.to_owned(), more.to_owned())))
             }
-            Panel::Timers => {
-                let example = ["Dragon 4:32", "Baron 12:05"].map(String::from);
-                lines(&[Icon::Dragon, Icon::Baron], &example)
+            Panel::Timers => timers(&["Dragon 4:32", "Baron 12:05"].map(String::from)),
+            Panel::Skills => skills(Some("QEWQQRQEQEREEWWRWW"), 7),
+            Panel::Build => {
+                let item = |owned: bool| Item {
+                    picture: None,
+                    owned,
+                };
+                let group = |name: &str| (name.to_owned(), vec![item(true), item(false)]);
+                build(&["Your item set", "The next items"].map(group))
             }
+            Panel::Notes => notes(&[("Your notes".to_owned(), "Drag to move".to_owned())]),
         })
     }
 
@@ -147,17 +175,62 @@ impl App {
                         Vec::new()
                     },
                     place: choice.place,
+                    size: choice.size,
+                    solid: choice.solid,
                 }
             })
             .collect()
     }
 }
 
-fn lines(icons: &[Icon], texts: &[String]) -> Vec<Row> {
-    icons
+fn numbers(lines: &[(String, String)]) -> Vec<Row> {
+    [Icon::Minion, Icon::Fight, Icon::Gold]
+        .into_iter()
+        .zip(lines)
+        .map(|(icon, (now, more))| Row::Line(icon, now.clone(), more.clone()))
+        .collect()
+}
+
+fn timers(lines: &[String]) -> Vec<Row> {
+    [Icon::Dragon, Icon::Baron]
+        .into_iter()
+        .zip(lines)
+        .map(|(icon, text)| Row::Line(icon, text.clone(), String::new()))
+        .collect()
+}
+
+fn skills(order: Option<&str>, level: i64) -> Vec<Row> {
+    order.map_or_else(Vec::new, |order| {
+        vec![
+            Row::Title("Your skill order".into()),
+            Row::Skills(order.to_owned(), level),
+        ]
+    })
+}
+
+/// The first groups of the item set. The rest is in the shop of the game.
+fn build(groups: &[(String, Vec<Item>)]) -> Vec<Row> {
+    const GROUPS: usize = 4;
+    const LINES: usize = 6;
+    let mut rows = vec![Row::Title("Your build".into())];
+    let mut left = LINES;
+    let filled = groups.iter().filter(|(_, items)| !items.is_empty());
+    for (name, items) in filled.take(GROUPS) {
+        if left == 0 {
+            break;
+        }
+        rows.push(Row::Label(name.clone()));
+        let lines = items.chunks(panel::ITEMS_PER_ROW as usize).take(left);
+        left -= lines.len();
+        rows.extend(lines.map(|line| Row::Items(line.to_vec())));
+    }
+    if rows.len() > 1 { rows } else { Vec::new() }
+}
+
+fn notes(notes: &[(String, String)]) -> Vec<Row> {
+    notes
         .iter()
-        .zip(texts)
-        .map(|(&icon, text)| Row::Line(icon, text.clone()))
+        .flat_map(|(about, text)| [Row::Title(about.clone()), Row::Note(text.clone())])
         .collect()
 }
 
@@ -189,6 +262,7 @@ pub fn run() {
     let config = shell::load_config();
     let overlay = Overlay::new(config.shape, config.colour);
     APP.set(Some(App {
+        window: null_mut(),
         config,
         overlay,
         last_app: None,
@@ -197,11 +271,14 @@ pub fn run() {
         companion: None,
         updater: None,
         view: View::Nothing,
+        hidden: Default::default(),
+        held: Default::default(),
     }));
 
     let window = create_window();
     panel::create(window);
     with_app(|app| {
+        app.window = window;
         let companion = Arc::new(Companion::new(window, app.config.companion));
         app.updater = Some(Arc::new(Updater::new(window, companion.clone())));
         app.companion = Some(companion);
@@ -214,7 +291,7 @@ pub fn run() {
     unsafe {
         RegisterHotKey(
             window,
-            1,
+            CURSOR_KEY,
             MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
             u32::from(b'P'),
         );
@@ -369,9 +446,62 @@ fn foreground_changed() {
 }
 
 fn update_panels() {
+    hold_hotkeys();
     if let Some((contents, front_window)) = with_app(|app| (app.panels(), app.front_window)) {
         panel::show(contents, front_window);
     }
+}
+
+/// The hotkeys of the panels are only taken while the game is in front, so they stay free for other
+/// programs. Tried again later if Windows refuses one.
+fn hold_hotkeys() {
+    let Some((window, wanted, held)) = with_app(|app| {
+        let playing = matches!(app.view, View::Game(..)) && app.is_in_front(LEAGUE);
+        let wanted = if playing {
+            app.config.hotkeys
+        } else {
+            Default::default()
+        };
+        (app.window, wanted, app.held)
+    }) else {
+        return;
+    };
+    if wanted == held {
+        return;
+    }
+    let mut now = held;
+    for index in 0..wanted.len() {
+        if wanted[index] == held[index] {
+            continue;
+        }
+        let id = PANEL_KEYS + index as i32;
+        // SAFETY: `window` is our own.
+        unsafe {
+            if held[index].is_some() {
+                UnregisterHotKey(window, id);
+            }
+            let modifiers = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
+            now[index] = wanted[index]
+                .filter(|&key| RegisterHotKey(window, id, modifiers, u32::from(key)) != 0);
+        }
+    }
+    shell::HOTKEYS_HELD.store(now.iter().any(Option::is_some), Ordering::Relaxed);
+    with_app(|app| app.held = now);
+}
+
+/// Hides what is there, or shows what a hotkey hid before.
+fn press(hotkey: Hotkey) {
+    with_app(|app| match hotkey {
+        Hotkey::Notes => {
+            let notes = &mut app.hidden[Panel::Notes as usize];
+            *notes = !*notes;
+        }
+        Hotkey::Panels => {
+            let all_hidden = app.hidden.iter().all(|&hidden| hidden);
+            app.hidden = [!all_hidden; Panel::ALL.len()];
+        }
+    });
+    update_panels();
 }
 
 fn move_panels() {
@@ -379,6 +509,15 @@ fn move_panels() {
     let front_window = unsafe { GetForegroundWindow() };
     if let Some(contents) = with_app(|app| app.example_panels()) {
         panel::start_moving(contents, front_window);
+    }
+}
+
+/// After a change in the settings, also while the user drags the panels.
+fn redraw_panels() {
+    if panel::stop_moving() {
+        move_panels();
+    } else {
+        update_panels();
     }
 }
 
@@ -482,16 +621,38 @@ fn command(window: HWND, id: usize) {
         }
         tray::ID_PANELS_BACK => {
             change_config(|config| config.panels.iter_mut().for_each(|one| one.place = None));
-            if panel::stop_moving() {
-                move_panels();
-            } else {
-                update_panels();
-            }
+            redraw_panels();
         }
         tray::ID_EXIT | tray::ID_RESTART => {
             RESTART.set(id == tray::ID_RESTART);
             // SAFETY: `window` is our own.
             unsafe { DestroyWindow(window) };
+        }
+        tray::ID_HOTKEY.. => {
+            let (hotkey, key) = ((id - tray::ID_HOTKEY) / 256, (id % 256) as u8);
+            if hotkey < Hotkey::ALL.len() {
+                let key = Some(char::from(key)).filter(|&key| usable_key(key));
+                change_config(|config| config.set_hotkey(hotkey, key));
+                update_panels();
+            }
+        }
+        tray::ID_SIZE.. => {
+            let solid = id >= tray::ID_SOLID;
+            let from = if solid { tray::ID_SOLID } else { tray::ID_SIZE };
+            let all = if solid { SOLIDS } else { SIZES };
+            let (panel, step) = ((id - from) / all.len(), (id - from) % all.len());
+            if panel < Panel::ALL.len() {
+                change_config(|config| {
+                    let choice = &mut config.panels[panel];
+                    let value = if solid {
+                        &mut choice.solid
+                    } else {
+                        &mut choice.size
+                    };
+                    *value = all[step];
+                });
+                redraw_panels();
+            }
         }
         _ => {
             let colour = Colour::ALL.get(id.wrapping_sub(tray::ID_COLOUR));
@@ -502,11 +663,7 @@ fn command(window: HWND, id: usize) {
                     let PanelChoice { shown, .. } = &mut config.panels[panel];
                     *shown = !*shown;
                 });
-                if panel::stop_moving() {
-                    move_panels();
-                } else {
-                    update_panels();
-                }
+                redraw_panels();
             } else if let Some(&colour) = colour {
                 change_config(|config| config.colour = colour);
             } else if let Some(&shape) = shape {
@@ -575,6 +732,10 @@ unsafe extern "system" fn window_proc(
             with_app(|app| {
                 if let Some(companion) = &app.companion {
                     app.view = companion.view();
+                    // A game that does not answer for a moment is not over.
+                    if matches!(app.view, View::Waiting { .. } | View::Draft { .. }) {
+                        app.hidden = Default::default();
+                    }
                 }
             });
             update_panels();
@@ -587,7 +748,12 @@ unsafe extern "system" fn window_proc(
         // The hook skips our own windows, and the panel must not cover this one.
         window::WM_IN_FRONT => foreground_changed(),
         WM_COMMAND => command(window, wparam & 0xffff),
-        WM_HOTKEY => command(window, tray::ID_ENABLED),
+        WM_HOTKEY if wparam == CURSOR_KEY as usize => command(window, tray::ID_ENABLED),
+        WM_HOTKEY => {
+            if let Some(&hotkey) = Hotkey::ALL.get(wparam.wrapping_sub(PANEL_KEYS as usize)) {
+                press(hotkey);
+            }
+        }
         // Windows reloads its own cursors after these, so put ours back.
         WM_DISPLAYCHANGE => apply_system_cursors(),
         WM_SETTINGCHANGE if wparam == SPI_SETCURSORS as usize => apply_system_cursors(),

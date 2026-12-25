@@ -13,6 +13,51 @@ fn list(value: &Value) -> &[Value] {
     value.as_array().map_or(&[], Vec::as_slice)
 }
 
+/// Number and name of a champion, by the name that the running game uses.
+pub fn champion_by_alias<'a>(catalog: &'a Value, alias: &str) -> Option<(i64, &'a str)> {
+    catalog["champion"]
+        .as_object()?
+        .iter()
+        .find_map(|(id, one)| {
+            let same = one["alias"].as_str()?.eq_ignore_ascii_case(alias);
+            same.then_some((id.parse().ok()?, one["name"].as_str()?))
+        })
+}
+
+/// What the user does on average.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Usual {
+    /// Per minute.
+    pub cs: f64,
+    pub kda: f64,
+}
+
+/// Averages over the last matches on Summoner's Rift: with this champion if there are enough, else
+/// with all of them. The window counts in the same way, in `usual` of `core.js`.
+pub fn usual(matches: &[Value], champion: i64) -> Option<Usual> {
+    let lanes: Vec<&Value> = matches
+        .iter()
+        .filter(|one| {
+            one["custom"] != true
+                && matches!(one["result"].as_str(), Some("Win" | "Loss"))
+                && matches!(number(&one["queue"]), 400 | 420 | 430 | 440 | 480 | 490)
+        })
+        .collect();
+    let same: Vec<&Value> = lanes
+        .iter()
+        .copied()
+        .filter(|one| number(&one["champion"]) == champion)
+        .collect();
+    let mut games = if same.len() >= 5 { same } else { lanes };
+    games.truncate(30);
+    let sum = |key: &str| games.iter().map(|one| number(&one[key])).sum::<i64>() as f64;
+    let minutes = sum("length") / 60.0;
+    (games.len() >= 3 && minutes > 0.0).then(|| Usual {
+        cs: sum("cs") / minutes,
+        kda: (sum("kills") + sum("assists")) / sum("deaths").max(1.0),
+    })
+}
+
 /// Solo and Flex, in that order. A queue without a rank has an empty `tier`.
 pub fn ranks(stats: &Value) -> Value {
     let queue = |kind: &str, name: &str| {
@@ -529,6 +574,26 @@ pub fn catalog(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn averages_prefer_the_same_champion() {
+        let catalog = json!({"champion": {"62": {"alias": "MonkeyKing", "name": "Wukong"}}});
+        assert_eq!(
+            champion_by_alias(&catalog, "monkeyking"),
+            Some((62, "Wukong"))
+        );
+        assert_eq!(champion_by_alias(&catalog, ""), None);
+        let one = |champion: i64, cs: i64, queue: i64| {
+            json!({"champion": champion, "cs": cs, "queue": queue, "length": 1200,
+                   "kills": 4, "deaths": 2, "assists": 4, "result": "Win", "custom": false})
+        };
+        let mut matches = vec![one(1, 100, 420), one(1, 100, 420), one(1, 900, 450)];
+        assert_eq!(usual(&matches, 1), None);
+        matches.push(one(2, 160, 420));
+        assert_eq!(usual(&matches, 1), Some(Usual { cs: 6.0, kda: 4.0 }));
+        matches.extend([one(1, 100, 420), one(1, 100, 420), one(1, 100, 420)]);
+        assert_eq!(usual(&matches, 1).unwrap().cs, 5.0);
+    }
 
     fn participant(id: i64, team: i64, win: bool) -> Value {
         json!({

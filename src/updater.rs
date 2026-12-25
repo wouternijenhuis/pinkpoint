@@ -177,7 +177,7 @@ fn lock(state: &Mutex<State>) -> std::sync::MutexGuard<'_, State> {
 /// Whether a restart would get in the way: a game is open, or League is starting one.
 fn playing(companion: &Companion) -> bool {
     let starting = match companion.view() {
-        View::Draft { .. } | View::Game(_) => true,
+        View::Draft { .. } | View::Game(..) => true,
         View::Waiting { phase, .. } => phase == "ReadyCheck" || phase == "GameStart",
         View::Nothing => false,
     };

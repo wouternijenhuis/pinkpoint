@@ -3,6 +3,7 @@
 use pinkpoint::config::Config;
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{env, fs};
 use windows_sys::Win32::Foundation::{CloseHandle, HWND, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -10,6 +11,9 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows_sys::Win32::System::Registry::{
     HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    MOD_ALT, MOD_CONTROL, RegisterHotKey, UnregisterHotKey,
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, SW_SHOWNORMAL};
@@ -116,6 +120,26 @@ pub fn set_starts_with_windows(on: bool) {
 pub fn refresh_start_entry() {
     if starts_with_windows() {
         set_starts_with_windows(true);
+    }
+}
+
+/// Whether Pinkpoint has its own hotkeys right now.
+pub static HOTKEYS_HELD: AtomicBool = AtomicBool::new(false);
+
+/// Whether another program uses Ctrl+Alt+`key`. Pinkpoint itself holds its keys only while a game is
+/// in front.
+pub fn is_hotkey_taken(key: char) -> bool {
+    const TRIAL: i32 = 9;
+    if HOTKEYS_HELD.load(Ordering::Relaxed) {
+        return false;
+    }
+    // SAFETY: without a window, the key belongs to this thread, which gives it back at once.
+    unsafe {
+        let free = RegisterHotKey(null_mut(), TRIAL, MOD_CONTROL | MOD_ALT, key as u32) != 0;
+        if free {
+            UnregisterHotKey(null_mut(), TRIAL);
+        }
+        !free
     }
 }
 

@@ -38,18 +38,61 @@ pub enum Panel {
     Runes,
     Numbers,
     Timers,
+    Skills,
+    Build,
+    Notes,
 }
 
 impl Panel {
-    pub const ALL: [Self; 3] = [Self::Runes, Self::Numbers, Self::Timers];
+    pub const ALL: [Self; 6] = [
+        Self::Runes,
+        Self::Numbers,
+        Self::Timers,
+        Self::Skills,
+        Self::Build,
+        Self::Notes,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Runes => "runes",
             Self::Numbers => "numbers",
             Self::Timers => "timers",
+            Self::Skills => "skills",
+            Self::Build => "build",
+            Self::Notes => "notes",
         }
     }
+}
+
+/// How large a panel can be, in percent.
+pub const SIZES: [i32; 4] = [80, 100, 125, 150];
+/// How solid a panel can be, in percent.
+pub const SOLIDS: [i32; 4] = [95, 80, 65, 50];
+
+/// What a hotkey in the game does. Each works together with Ctrl and Alt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hotkey {
+    /// Hides or shows every panel.
+    Panels,
+    /// Hides or shows the notes.
+    Notes,
+}
+
+impl Hotkey {
+    pub const ALL: [Self; 2] = [Self::Panels, Self::Notes];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Panels => "panels",
+            Self::Notes => "notes",
+        }
+    }
+}
+
+/// Ctrl+Alt+P switches the cursor, so P is not free.
+pub fn usable_key(key: char) -> bool {
+    (key.is_ascii_uppercase() && key != 'P') || key.is_ascii_digit()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,6 +101,21 @@ pub struct PanelChoice {
     /// Where the user put it, in thousandths of the free space on the screen. That fits any
     /// resolution. `None` for the usual place.
     pub place: Option<(i32, i32)>,
+    /// One of `SIZES`.
+    pub size: i32,
+    /// One of `SOLIDS`.
+    pub solid: i32,
+}
+
+impl Default for PanelChoice {
+    fn default() -> Self {
+        Self {
+            shown: true,
+            place: None,
+            size: 100,
+            solid: 95,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,7 +128,9 @@ pub struct Config {
     /// Whether to ask GitHub for a newer version once a day.
     pub updates: bool,
     /// In the order of `Panel::ALL`.
-    pub panels: [PanelChoice; 3],
+    pub panels: [PanelChoice; Panel::ALL.len()],
+    /// In the order of `Hotkey::ALL`. `None` if there is no key for it.
+    pub hotkeys: [Option<char>; Hotkey::ALL.len()],
     /// File names of the games that get the overlay.
     pub games: Vec<String>,
 }
@@ -83,10 +143,8 @@ impl Default for Config {
             shape: Shape::Point,
             companion: false,
             updates: true,
-            panels: [PanelChoice {
-                shown: true,
-                place: None,
-            }; 3],
+            panels: [PanelChoice::default(); Panel::ALL.len()],
+            hotkeys: [Some('H'), Some('N')],
             games: vec![LEAGUE.to_owned()],
         }
     }
@@ -128,6 +186,29 @@ impl Config {
                         });
                     }
                 }
+                key if key.starts_with("size.") => {
+                    if let Some(index) = Panel::ALL.iter().position(|p| p.name() == &key[5..])
+                        && let Some(size) = SIZES.into_iter().find(|s| s.to_string() == value)
+                    {
+                        config.panels[index].size = size;
+                    }
+                }
+                key if key.starts_with("solid.") => {
+                    if let Some(index) = Panel::ALL.iter().position(|p| p.name() == &key[6..])
+                        && let Some(solid) = SOLIDS.into_iter().find(|s| s.to_string() == value)
+                    {
+                        config.panels[index].solid = solid;
+                    }
+                }
+                key if key.starts_with("hotkey.") => {
+                    if let Some(index) = Hotkey::ALL.iter().position(|k| k.name() == &key[7..]) {
+                        let mut letters = value.chars();
+                        let key = letters
+                            .next()
+                            .filter(|&key| usable_key(key) && letters.next().is_none());
+                        config.set_hotkey(index, key);
+                    }
+                }
                 "game" if !value.is_empty() && !config.has_game(value) => {
                     config.games.push(value.to_owned());
                 }
@@ -151,11 +232,27 @@ impl Config {
             if let Some((x, y)) = choice.place {
                 text.push_str(&format!("place.{}={x},{y}\n", panel.name()));
             }
+            text.push_str(&format!("size.{}={}\n", panel.name(), choice.size));
+            text.push_str(&format!("solid.{}={}\n", panel.name(), choice.solid));
+        }
+        for (hotkey, key) in Hotkey::ALL.iter().zip(self.hotkeys) {
+            let key = key.map(String::from).unwrap_or_default();
+            text.push_str(&format!("hotkey.{}={key}\n", hotkey.name()));
         }
         for game in &self.games {
             text.push_str(&format!("game={game}\n"));
         }
         text
+    }
+
+    /// A key does one thing, so another action loses it.
+    pub fn set_hotkey(&mut self, index: usize, key: Option<char>) {
+        for other in &mut self.hotkeys {
+            if *other == key {
+                *other = None;
+            }
+        }
+        self.hotkeys[index] = key;
     }
 
     pub fn panel(&self, panel: Panel) -> PanelChoice {
@@ -190,7 +287,10 @@ mod tests {
         config.panels[1] = PanelChoice {
             shown: false,
             place: Some((0, 1000)),
+            size: 125,
+            solid: 50,
         };
+        config.hotkeys = [None, Some('7')];
         let config = Config {
             enabled: false,
             colour: Colour::Blue,
@@ -214,12 +314,18 @@ mod tests {
     #[test]
     fn unknown_values_keep_the_defaults() {
         let config = Config::parse(
-            "colour=Mauve\nshape=\nnonsense\nfuture=1\ngame=\npanel.x=false\nplace.runes=5\nplace.timers=9999,-4\n",
+            "colour=Mauve\nshape=\nnonsense\nfuture=1\ngame=\npanel.x=false\nplace.runes=5\nplace.timers=9999,-4\nsize.notes=7\nsolid.notes=x\nhotkey.notes=P\nhotkey.x=A\n",
         );
         assert_eq!(config.colour, Colour::Pink);
         assert_eq!(config.shape, Shape::Point);
         assert_eq!(config.panel(Panel::Runes), Config::default().panels[0]);
         assert_eq!(config.panel(Panel::Timers).place, Some((1000, 0)));
+        assert_eq!(config.panel(Panel::Notes), PanelChoice::default());
+        assert_eq!(config.hotkeys, [Some('H'), None]);
+        let twice = Config::parse("hotkey.panels=N\nhotkey.notes=N\n");
+        assert_eq!(twice.hotkeys, [None, Some('N')]);
+        let swapped = Config::parse("hotkey.panels=N\nhotkey.notes=H\n");
+        assert_eq!(swapped.hotkeys, [Some('N'), Some('H')]);
         assert!(config.enabled && config.updates && !config.companion && config.games.is_empty());
     }
 }
