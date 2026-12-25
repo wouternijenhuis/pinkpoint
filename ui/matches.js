@@ -122,16 +122,18 @@ function older(tools) {
     if (!counter) return;
     const left = app.me.older;
     const can = counter.running && app.me.state === "on";
-    const text = left ? `Fetching older matches, ${left} to go. This stops while you play.`
+    const told = app.me.older_told;
+    const text = left ? app.me.state === "on" ? `Fetching older matches, ${left} to go. This stops while you play.` : `${count(left, "older match")} to go. Open League to get them.`
       : counter.asked ? can ? "Asking Riot for older matches. This can take a few minutes." : "Riot is asked for older matches as soon as counting runs."
-      : counter.older === -1 ? "Riot did not tell your older matches. Try again later."
-      : counter.older !== null ? "These are all the matches that Riot and League still have, up to 300."
+      : told === false ? "Riot did not tell your older matches. Try again later."
+      : told ? "Riot was asked for your older matches, up to 300. The ones that League still opens are here."
       : can ? "League lists only your last 20 matches. With your own key, Riot tells the older ones."
       : "League lists only your last 20 matches. Pinkpoint keeps every match it has seen.";
-    place.replaceChildren(h("p", { className: "quiet small", role: "status" }, text),
-      can && !left && !counter.asked && (counter.older === null || counter.older === -1) ? h("button", { id: "older", className: "button", onclick: async () => {
+    place.replaceChildren(h("p", { id: "older-state", className: "quiet small", role: "status", tabindex: "-1" }, text),
+      can && !left && !counter.asked && !told ? h("button", { id: "older", className: "button", onclick: async () => {
         if (!await api("older", {})) return tell("This did not work. Try again");
         await look();
+        document.getElementById("older-state")?.focus();
         tools.refresh();
       } }, "Get older matches") : "");
   };
@@ -201,6 +203,9 @@ export async function load(id, puuid) {
   if (!details.has(key)) {
     const answer = await api(`match/${key}`);
     if (!answer) return null;
+    // League makes the timeline some time after the game. Without it, the match is asked for again.
+    const age = Date.now() - (person()?.matches?.find((game) => game.id === id)?.at || 0);
+    if (answer.lead.length < 2 && age < 3 * 3600000) return answer;
     details.set(key, answer);
   }
   return details.get(key);
@@ -219,7 +224,7 @@ async function drawDetail(given) {
     delete place.dataset.match;
     return void place.replaceChildren();
   }
-  const shows = JSON.stringify([line.id, line.lp, line.build, person().puuid]);
+  const shows = JSON.stringify([line.id, line.lp, line.build, Boolean(line.moments), person().puuid]);
   if (place.dataset.shown === shows) return;
   const mine = ++asked;
   const back = h("button", { className: "button back", onclick: closeDetail }, "Back to matches");

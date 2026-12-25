@@ -30,7 +30,7 @@ There are two products, because Riot wants one registration per project and does
 >
 > After a click on a player in a finished match it shows the rank and recent matches of that player, as far as the client shows them. A button opens the page of the player's champion and lane opponent on Lolalytics in the browser.
 >
-> The download contains no win rates. A separate program in the repository can count them from ranked and ARAM matches with a user's own personal key. If a user puts it beside the app, the app can start and stop it and shows its file. A user can also open the file of a friend. Augments and Arena items are not counted.
+> The download contains no win rates. A separate program in the repository can count them from ranked and ARAM matches with a user's own personal key. If a user puts it beside the app, the app can start and stop it and shows its file. After a click the app also asks it for the numbers of the user's own older matches, and opens those through the client. A user can also open the file of a friend. Augments and Arena items are not counted.
 >
 > The ideas for picks and bans always give a choice of several champions with reasons, or nothing, from the player's own results and totals per champion. The app guesses the role of each enemy champion from where that champion is usually played. It uses only champions, never who the other players are.
 >

@@ -195,24 +195,21 @@ impl Api {
         counter::ask_older(&self.lcu().known_match()?).map(|()| json!({}))
     }
 
-    fn set_goals(&self, goals: &Value) -> Option<Value> {
+    /// The page may still show another account than the one that is open now.
+    fn set_goals(&self, wanted: &Value) -> Option<Value> {
         let puuid = self.lcu().last_puuid()?;
-        self.lcu()
-            .with_store(&puuid, |store| store.set_goals(goals))??;
+        let same = wanted["account"] == puuid;
+        same.then(|| {
+            self.lcu()
+                .with_store(&puuid, |store| store.set_goals(&wanted["goals"]))
+        })???;
         Some(json!({}))
     }
 
     fn own_profile(&self) -> Value {
         let lcu = self.lcu();
-        if let Some((known, ids)) = counter::take_older()
-            && let Some(puuid) = lcu.last_puuid()
-        {
-            // Somebody may have logged in with another account in the meantime.
-            lcu.with_store(&puuid, |store| {
-                if store.has_match(known) {
-                    store.set_older(&ids);
-                }
-            });
+        if let Some((account, ids)) = counter::take_older() {
+            lcu.with_store(&account, |store| store.set_older(ids.as_deref()));
         }
         if let Some(mut shown) = lcu.remember_account() {
             if shown["older"] != 0 {

@@ -104,7 +104,7 @@ export function review(match, line, usually) {
     else if (!deaths.some((at) => at < 900) && last >= 15) add(true, 1.5, "No death before 15 min", deaths.length ? `Your first one was at ${clock(deaths[0])}.` : "You never died.", null);
   }
   if (usually && line.deaths >= 5 && line.deaths >= usually.deaths * 1.4) add(false, line.deaths / Math.max(1, usually.deaths), `${line.deaths} deaths`, `You usually have ${usually.deaths.toFixed(1)}.`, deaths.at(-1));
-  else if (long >= 20 && line.deaths <= 2 && deaths.some((at) => at < 900)) add(true, 2, `Only ${count(line.deaths, "death")} in ${Math.round(long)} min`, usually && `You usually have ${usually.deaths.toFixed(1)}.`, null);
+  else if (long >= 20 && line.deaths <= 2 && (!usually || line.deaths < usually.deaths) && deaths.some((at) => at < 900)) add(true, 2, `Only ${count(line.deaths, "death")} in ${Math.round(long)} min`, usually && `You usually have ${usually.deaths.toFixed(1)}.`, null);
 
   // What was taken within a minute of a death or a kill. Two things can also just happen together, so it only says when.
   const near = (events, moments) => events.filter((event) => weight(event.what) > 0)
@@ -129,7 +129,7 @@ export function review(match, line, usually) {
     const share = (line.kills + line.assists) / team.kills;
     const before = usually?.kills;
     const text = `${line.kills + line.assists} of ${count(team.kills, "team kill")}.${before ? ` You usually have ${Math.round(100 * before)}%.` : ""}`;
-    if (share >= 0.6) add(true, share * 2, `Part of ${Math.round(100 * share)}% of the kills`, text, null);
+    if (share >= 0.6 && (!before || share >= before)) add(true, share * 2, `Part of ${Math.round(100 * share)}% of the kills`, text, null);
     else if (share <= 0.35 && (!before || share < before)) add(false, 1.3, `Part of ${Math.round(100 * share)}% of the kills`, text, null);
   }
   if (usually && long >= 15) {

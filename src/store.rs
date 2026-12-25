@@ -72,13 +72,16 @@ impl Store {
         self.save_if_changed(&before);
     }
 
-    /// Older matches, each with what `add_matchup` takes.
-    pub fn add_older(&mut self, matches: Vec<(i64, (Value, Value))>) {
+    /// Older matches, each with what `add_matchup` takes, and those that League no longer has.
+    pub fn add_older(&mut self, matches: Vec<(i64, (Value, Value))>, gone: &[i64]) {
         let before = self.data.clone();
         for (id, (line, matchup)) in matches {
             self.set("matches", &id.to_string(), line);
             self.set("matchups", &id.to_string(), matchup);
         }
+        let mut left = self.older();
+        left.retain(|id| !gone.contains(id));
+        self.data["older"] = json!(left);
         self.save_if_changed(&before);
     }
 
@@ -115,15 +118,19 @@ impl Store {
             .collect()
     }
 
-    pub fn set_older(&mut self, ids: &[i64]) {
+    /// Riot's answer about older matches. `None` if it did not tell.
+    pub fn set_older(&mut self, ids: Option<&[i64]>) {
         let before = self.data.clone();
-        self.data["older"] = json!(ids);
+        if let Some(ids) = ids {
+            self.data["older"] = json!(ids);
+        }
+        self.data["older_told"] = json!(ids.is_some());
         self.save_if_changed(&before);
     }
 
-    /// Whether a match is one of this account.
-    pub fn has_match(&self, id: i64) -> bool {
-        self.data["matches"][id.to_string()].is_object()
+    /// Whether Riot told the older matches. `null` if it was never asked.
+    pub fn older_told(&self) -> Value {
+        self.data["older_told"].clone()
     }
 
     pub fn goals(&self) -> Value {
@@ -300,15 +307,17 @@ mod tests {
         let folder = folder("older");
         let mut store = Store::open(&folder, "abc").unwrap();
         store.add_matches(vec![json!({"id": 9, "at": 90})]);
-        store.set_older(&[9, 8, 7]);
-        assert_eq!(store.older(), [8, 7]);
-        store.add_older(vec![(
-            8,
-            (json!({"id": 8, "at": 80}), json!({"moments": {}})),
-        )]);
+        assert_eq!(store.older_told(), Value::Null);
+        store.set_older(Some(&[9, 8, 7, 6]));
+        assert_eq!(store.older(), [8, 7, 6]);
+        store.set_older(None);
+        assert_eq!((store.older().len(), store.older_told()), (3, json!(false)));
+        store.add_older(
+            vec![(8, (json!({"id": 8, "at": 80}), json!({"moments": {}})))],
+            &[6],
+        );
         let store = Store::open(&folder, "abc").unwrap();
         assert_eq!(store.older(), [7]);
-        assert!(store.has_match(8) && !store.has_match(7));
         assert_eq!(store.matches()[1]["id"], 8);
         fs::remove_dir_all(folder).unwrap();
     }

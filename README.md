@@ -25,7 +25,7 @@ Leaving the game or exiting puts your own cursors back. If the app was killed an
 
 Once a day Pinkpoint asks GitHub whether there is a newer version. If there is, you get one message, and **Settings** shows what is new with an **Update** button. One click downloads it, checks its SHA-256 checksum and restarts Pinkpoint. Your settings and matches stay. It never updates by itself, and not during a game. With the League companion on, champion select counts too.
 
-Like any website, GitHub sees your internet address. Pinkpoint sends nothing about you or League. Switch off **Look for updates once a day** and it asks only when you press **Check now**.
+Like any website, GitHub sees your internet address. Pinkpoint sends nothing about you or League there. Switch off **Look for updates once a day** and it asks only when you press **Check now**.
 
 Version 0.2.0 and older cannot update themselves, so download the new one once.
 
@@ -67,7 +67,7 @@ Off by default. Click the pink icon and choose **Turn on League companion**. It 
 
 Pinkpoint changes something in League only when you click. It never accepts a match, picks or bans a champion, or shows names that League hides. It also does not look up the rank or recent matches of the players in your game, because Riot has not allowed that.
 
-League only gives the last 20 matches. Pinkpoint keeps the ones it has seen in `%LOCALAPPDATA%\Pinkpoint`, so the list grows and you can read it while League is closed. While you count [your own statistics](#your-own-statistics), **Get older matches** under the list asks Riot for up to 300, with your key. LP per match, your LP over time, and the order of your items and skills exist only for games played while Pinkpoint runs.
+League only gives the last 20 matches. Pinkpoint keeps the ones it has seen in `%LOCALAPPDATA%\Pinkpoint`, so the list grows and you can read it while League is closed. While you count [your own statistics](#your-own-statistics), **Get older matches** under the list asks Riot for up to 300, with your key. That sends the number of one of your matches, and then your account number, to Riot only. LP per match, your LP over time, and the order of your items and skills exist only for games played while Pinkpoint runs.
 
 The window uses Microsoft Edge WebView2, which is part of Windows 11. Its page loads nothing from the internet. WebView2 itself is a Microsoft component with its own updates.
 

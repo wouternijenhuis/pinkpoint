@@ -1,12 +1,12 @@
 //! The connection to the League client, shared by the companion and the window.
 
-use crate::http::Http;
+use crate::http::{Failure, Http};
 use crate::shell;
 use pinkpoint::league::{self, RunePage};
 use pinkpoint::profile;
 use pinkpoint::store::Store;
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -15,6 +15,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{env, fs};
 
 const LIVE_PORT: u16 = 2999;
+const TRIES: u32 = 3;
 
 /// Address and login of the running League client. Both change each time it starts.
 #[derive(Clone, PartialEq, Eq)]
@@ -32,8 +33,8 @@ pub struct Lcu {
     files: Mutex<()>,
     /// Held while something is saved in League, so two clicks never make two pages.
     pub saving: Mutex<()>,
-    /// Matches that League did not send. They are not asked for again until the next start.
-    missing: Mutex<HashSet<i64>>,
+    /// How often League failed to send a match. After `TRIES` it is left alone until the next start.
+    missing: Mutex<HashMap<i64, u32>>,
     /// Whether older matches are being fetched.
     fetching: AtomicBool,
 }
@@ -152,50 +153,86 @@ impl Lcu {
             store.without_matchup()
         })?;
         // A few at a time, so the page never waits long.
-        let missing = || self.missing.lock().unwrap_or_else(PoisonError::into_inner);
-        let open: Vec<i64> = {
-            let missing = missing();
-            let open = unknown.into_iter().filter(|id| !missing.contains(id));
-            open.take(5).collect()
-        };
+        let open: Vec<i64> = unknown
+            .into_iter()
+            .filter(|&id| self.worth_trying(id))
+            .take(if self.playing() { 0 } else { 5 })
+            .collect();
         for id in open {
-            let Some((game, timeline)) = self.full_match(id) else {
-                missing().insert(id);
-                continue;
-            };
-            let Some(found) = matchup(&game, &timeline, puuid) else {
-                missing().insert(id);
-                continue;
-            };
-            self.with_store(puuid, |store| store.add_matchup(id, found));
+            match self.full_match(id) {
+                Ok((game, timeline)) => match matchup(&game, &timeline, puuid) {
+                    Some(found) => {
+                        self.with_store(puuid, |store| store.add_matchup(id, found));
+                    }
+                    None => self.failed(id, TRIES),
+                },
+                Err(Failure::Status(404)) => self.failed(id, TRIES),
+                // League has a problem, so the others wait for the next time too.
+                Err(_) => {
+                    self.failed(id, 1);
+                    break;
+                }
+            }
         }
-        let (matches, history, goals, older) = self.with_store(puuid, |store| {
-            (
-                store.matches(),
-                store.history(),
-                store.goals(),
-                store.older(),
-            )
-        })?;
+        self.with_store(puuid, |store| self.fill(&mut shown, store))?;
         let last = last_account()?;
         if fs::read_to_string(&last).ok().as_deref() != Some(puuid) {
             let _ = fs::write(last, puuid);
         }
-        shown["matches"] = Value::Array(matches);
-        shown["history"] = history;
-        shown["goals"] = goals;
-        shown["older"] = json!(older.len());
         Some(shown)
     }
 
-    fn full_match(&self, id: i64) -> Option<(Value, Value)> {
-        let game = self.get(&format!("/lol-match-history/v1/games/{id}"))?;
-        let timeline = self.get(&format!("/lol-match-history/v1/game-timelines/{id}"));
-        Some((game, timeline.unwrap_or_default()))
+    /// Adds what is stored about an account to what the window gets.
+    fn fill(&self, shown: &mut Value, store: &Store) {
+        let mut older = store.older();
+        older.retain(|&id| self.worth_trying(id));
+        shown["matches"] = Value::Array(store.matches());
+        shown["history"] = store.history();
+        shown["goals"] = store.goals();
+        shown["older"] = json!(older.len());
+        shown["older_told"] = store.older_told();
+    }
+
+    fn worth_trying(&self, id: i64) -> bool {
+        let missing = self.missing.lock().unwrap_or_else(PoisonError::into_inner);
+        missing.get(&id).is_none_or(|&tries| tries < TRIES)
+    }
+
+    fn failed(&self, id: i64, tries: u32) {
+        let mut missing = self.missing.lock().unwrap_or_else(PoisonError::into_inner);
+        *missing.entry(id).or_default() += tries;
+    }
+
+    /// Whether a game runs or starts, or League does not say.
+    fn playing(&self) -> bool {
+        let phase = self.get("/lol-gameflow/v1/gameflow-phase");
+        phase.is_none_or(|phase| {
+            matches!(
+                phase.as_str(),
+                Some("GameStart" | "InProgress" | "Reconnect")
+            )
+        })
+    }
+
+    /// A match with its timeline, which is `null` if League has none.
+    fn full_match(&self, id: i64) -> Result<(Value, Value), Failure> {
+        let read = |kind: &str| {
+            let http = self.http().ok_or(Failure::Offline)?;
+            let client = self.client().ok_or(Failure::Offline)?;
+            let path = format!("/lol-match-history/v1/{kind}/{id}");
+            let answer = http.ask("GET", client.port, &path, &client.headers, "")?;
+            parse(&answer).ok_or(Failure::Wrong)
+        };
+        let game = read("games")?;
+        match read("game-timelines") {
+            Ok(timeline) => Ok((game, timeline)),
+            Err(Failure::Status(404)) => Ok((game, Value::Null)),
+            Err(failure) => Err(failure),
+        }
     }
 
     /// Something to ask Riot about: a recent match of the open account and who played in it. That
-    /// is enough to find the account, without its name.
+    /// is enough to find the account, without its name. `account` stays on this computer.
     pub fn known_match(&self) -> Option<Value> {
         let account = self.account()?;
         let puuid = account["puuid"].as_str()?;
@@ -215,7 +252,7 @@ impl Lcu {
                     400 | 420 | 430 | 440 | 450 | 480 | 490
                 );
                 matched.then(|| {
-                    json!({"match": format!("{platform}_{}", line["id"]),
+                    json!({"account": puuid, "match": format!("{platform}_{}", line["id"]),
                        "champion": line["champion"], "team": line["team"]})
                 })
             })
@@ -240,36 +277,38 @@ impl Lcu {
         let account = self.account()?;
         let puuid = account["puuid"].as_str()?;
         let mut open = self.with_store(puuid, |store| store.older())?;
-        while !open.is_empty() {
-            let mut fetched = Vec::new();
-            let mut gone = Vec::new();
+        open.retain(|&id| self.worth_trying(id));
+        let mut going = true;
+        while going && !open.is_empty() {
+            let (mut fetched, mut gone) = (Vec::new(), Vec::new());
             for id in open.drain(..open.len().min(TOGETHER)) {
-                let phase = self.get("/lol-gameflow/v1/gameflow-phase")?;
-                if !self.enabled() || phase == "InProgress" || phase == "GameStart" {
-                    return None;
+                if self.playing() {
+                    going = false;
+                    break;
                 }
-                let found = self.full_match(id).and_then(|(game, timeline)| {
-                    Some((
-                        profile::summary(&game, puuid)?,
-                        matchup(&game, &timeline, puuid)?,
-                    ))
-                });
-                match found {
-                    Some(found) => fetched.push((id, found)),
-                    None => gone.push(id),
+                match self.full_match(id) {
+                    Ok((game, timeline)) => {
+                        let line = profile::summary(&game, puuid);
+                        match line.zip(matchup(&game, &timeline, puuid)) {
+                            Some(found) => fetched.push((id, found)),
+                            None => gone.push(id),
+                        }
+                    }
+                    Err(Failure::Status(404)) => gone.push(id),
+                    // The rest stays for the next time.
+                    Err(_) => {
+                        self.failed(id, 1);
+                        going = false;
+                        break;
+                    }
                 }
                 thread::sleep(Duration::from_millis(100));
             }
-            // All of them missing means that League has a problem, not that they are gone.
-            if fetched.is_empty() && self.account().is_none() {
+            // Another account may not see these matches, so its answers say nothing about them.
+            if self.account()?["puuid"] != puuid {
                 return None;
             }
-            self.with_store(puuid, |store| {
-                store.add_older(fetched);
-                let left: Vec<i64> = store.older();
-                let left: Vec<i64> = left.into_iter().filter(|id| !gone.contains(id)).collect();
-                store.set_older(&left);
-            })?;
+            self.with_store(puuid, |store| store.add_older(fetched, &gone))?;
         }
         Some(())
     }
@@ -283,10 +322,7 @@ impl Lcu {
         let puuid = self.last_puuid()?;
         self.with_store(&puuid, |store| {
             let mut shown = store.profile()?;
-            shown["matches"] = Value::Array(store.matches());
-            shown["history"] = store.history();
-            shown["goals"] = store.goals();
-            shown["older"] = json!(store.older().len());
+            self.fill(&mut shown, store);
             Some(shown)
         })?
     }

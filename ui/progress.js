@@ -1,6 +1,6 @@
 // How the user's own matches change over time, and the goals they set.
 
-import { app, main, h, api, say, tell, championName, picture, count, wins, rate, day, panel, select, tabs, nothingYet, ROLES } from "./core.js";
+import { app, main, h, api, say, tell, championName, picture, count, wins, rate, day, panel, select, tabs, tabPanel, nothingYet, ROLES } from "./core.js";
 import { MEASURES, GOALS, laned, average, goalText, reached, patterns } from "./coach.js";
 import { chart } from "./chart.js";
 
@@ -82,11 +82,11 @@ function table(all, set) {
   const columns = ["cs", "csgap", "goldgap", "deaths", "vision"];
   const heads = ["CS/min", "CS at 10 min", "Gold at 15 min", "Deaths", "Vision/min"];
   return panel("Side by side", tabs("side", [["roles", "Roles"], ["champions", "Champions"]], look, set((value) => { look = value; })),
-    groups.length ? h("div", { className: "wide" }, h("table", null, h("thead", null, h("tr", null, [byRole ? "Role" : "Champion", "Matches", "Won", ...heads].map((head) => h("th", { scope: "col" }, head)))),
+    tabPanel("side", look, groups.length ? h("div", { className: "wide" }, h("table", null, h("thead", null, h("tr", null, [byRole ? "Role" : "Champion", "Matches", "Won", ...heads].map((head) => h("th", { scope: "col" }, head)))),
       h("tbody", null, groups.map(([key, games]) => h("tr", null, h("td", null, byRole ? ROLES[key] : h("div", { className: "who" }, picture("champion", key, "face middle"), h("a", { className: "link", href: `#champions/${key}` }, championName(key)))),
         h("td", null, games.length), h("td", null, rate(wins(games), games.length)), columns.map((what) => { const value = average(what, games); return h("td", null, value === null ? "–" : MEASURES[what].show(value)); }))))))
       : h("p", { className: "quiet" }, "Three matches are needed for a line here."),
-    groups.length > 0 && h("p", { className: "quiet small" }, "CS at 10 min and gold at 15 min are against your lane opponent."));
+    groups.length > 0 && h("p", { className: "quiet small" }, "CS at 10 min and gold at 15 min are against your lane opponent.")));
 }
 
 function often(games) {
@@ -104,7 +104,7 @@ function often(games) {
 function goals(all, tools, again) {
   const mine = app.me.goals || [];
   const save = async (next, done) => {
-    if (!await api("goals", next)) return tell("Your goals did not save. Open League once and try again");
+    if (!await api("goals", { account: app.me.puuid, goals: next })) return tell("Your goals did not save. Open League once and try again");
     app.me.goals = next;
     again();
     say(done);
@@ -127,7 +127,7 @@ function goals(all, tools, again) {
     })) : h("p", { className: "quiet" }, "Set a goal, and every match shows whether you reached it."),
     mine.length < 5 || mine.some((goal) => goal.what === adding.what && goal.role === adding.role) ? h("form", { className: "goal-form", onsubmit: add },
       select("goal-what", "What the goal is about", Object.keys(GOALS).map((what) => [what, MEASURES[what].name]), adding.what, (value) => { adding = { ...adding, what: value, to: GOALS[value].first }; again(); document.getElementById("goal-what").focus(); }),
-      h("label", { className: "row tight" }, h("span", null, adding.what === "deaths" ? "at most" : "at least"), h("input", { type: "number", id: "goal-to", min: "0", max: String(spec.most), step: String(spec.step), value: String(adding.to), oninput: (event) => { adding.to = event.target.value; } }), adding.what === "kills" && h("span", null, "%")),
+      h("label", { className: "row tight" }, h("span", null, adding.what === "deaths" ? "at most" : "at least"), h("input", { type: "number", id: "goal-to", "aria-label": `${MEASURES[adding.what].name}, ${adding.what === "deaths" ? "at most" : "at least"}`, min: "0", max: String(spec.most), step: String(spec.step), value: String(adding.to), oninput: (event) => { adding.to = event.target.value; } }), adding.what === "kills" && h("span", null, "%")),
       select("goal-role", "Role of the goal", [["", "In every role"], ...Object.entries(ROLES).map(([key, text]) => [key, `As ${text}`])], adding.role, (value) => { adding.role = value; }),
       h("button", { className: "button" }, "Add goal")) : h("p", { className: "quiet small" }, "Five goals is the most. Remove one to add another."));
 }

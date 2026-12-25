@@ -303,7 +303,7 @@ impl Run {
         };
         let wanted: Value = serde_json::from_slice(&text).unwrap_or_default();
         let ids = self.older_matches(&wanted)?;
-        let found = json!({"match": wanted["match"], "ids": ids});
+        let found = json!({"wanted": wanted, "ids": ids});
         // Without a file to answer in, the question stays for the next time.
         if write(&self.folder.join("history-found.json"), &found).is_ok() {
             let _ = fs::remove_file(file);

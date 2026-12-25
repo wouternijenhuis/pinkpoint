@@ -184,11 +184,24 @@ impl Http {
         headers: &str,
         body: &str,
     ) -> Option<Vec<u8>> {
+        self.ask(method, port, path, headers, body).ok()
+    }
+
+    /// Like `send`, for when it matters why there is no answer.
+    pub fn ask(
+        &self,
+        method: &str,
+        port: u16,
+        path: &str,
+        headers: &str,
+        body: &str,
+    ) -> Result<Vec<u8>, Failure> {
         let (method, path, headers) = (wide(method), wide(path), wide(headers));
         // SAFETY: all texts end with a zero and outlive the calls. Dropping closes the handles in
         // the right order.
         unsafe {
-            let connection = Handle::new(WinHttpConnect(self.0.0, w!("127.0.0.1"), port, 0))?;
+            let connection = Handle::new(WinHttpConnect(self.0.0, w!("127.0.0.1"), port, 0))
+                .ok_or(Failure::Offline)?;
             let request = Handle::new(WinHttpOpenRequest(
                 connection.0,
                 method.as_ptr(),
@@ -197,7 +210,8 @@ impl Http {
                 null(),
                 null(),
                 WINHTTP_FLAG_SECURE,
-            ))?;
+            ))
+            .ok_or(Failure::Offline)?;
             // League signs its own certificates. That is safe here, as nothing leaves the computer.
             request.set(
                 WINHTTP_OPTION_SECURITY_FLAGS,
@@ -206,8 +220,12 @@ impl Http {
                     | SECURITY_FLAG_IGNORE_CERT_DATE_INVALID
                     | SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE,
             );
-            let (status, answer) = answer(&request, &headers, body, u64::MAX).ok()?;
-            (200..300).contains(&status).then_some(answer)
+            let (status, answer) = answer(&request, &headers, body, u64::MAX)?;
+            if (200..300).contains(&status) {
+                Ok(answer)
+            } else {
+                Err(Failure::Status(status))
+            }
         }
     }
 }
