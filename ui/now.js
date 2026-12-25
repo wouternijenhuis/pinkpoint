@@ -5,6 +5,7 @@ import { homeView } from "./home.js";
 import { load } from "./matches.js";
 import { matchView } from "./match.js";
 import { statistics, enough } from "./tiers.js";
+import { planFor } from "./plan.js";
 
 const OVER = ["WaitingForStats", "PreEndOfGame", "EndOfGame"];
 let before = "";
@@ -42,6 +43,8 @@ export function draw(tools) {
   update = null;
   const now = JSON.stringify([live?.kind, live?.kind === "draft" ? { ...live, board: { ...live.board, left: 0 } } : kindOf(live) === "over" ? "over" : live, app.me?.state, app.me?.matches?.[0]?.id, app.me?.matches?.[0]?.lp, Object.keys(app.catalog).length]);
   if (now === before && main.querySelector("[data-now]")) return;
+  // Redrawing would close a list that the user is choosing from.
+  if (CSS.supports("selector(select:open)") && main.querySelector(".plan select:open")) return;
   const changed = main.dataset.moment !== kindOf(live);
   main.dataset.moment = kindOf(live);
   before = now;
@@ -115,7 +118,8 @@ function draft(live) {
           h("span", { className: "row apart" }, h("span", { className: "row tight" }, h("input", { type: "radio", name: "page", id: `page-${index}`, checked: index === chosen, onchange: () => { chosen = index; } }), h("b", null, page.title)),
             h("span", { className: "row tight" }, h("span", { className: "quiet small" }, page.from), page.spells.map((id) => picture("spell", id, "spell", true)))),
           h("div", { className: "items brief", "aria-hidden": "true" }, page.runes.map((rune, index) => picture("rune", rune, index ? "rune" : "rune key"))),
-          runeList(page.primary, page.secondary, page.runes)))) : h("p", { className: "quiet" }, "Riot recommends no runes here. Make your own under Runes & items.")] : ideas(role)),
+          runeList(page.primary, page.secondary, page.runes)))) : h("p", { className: "quiet" }, "Riot recommends no runes here. Make your own under Runes & items."),
+        planFor(champion, board.theirs.map((one) => one.champion).filter((id) => id > 0))] : ideas(role)),
       h("div", { className: "stack" }, h("h2", null, "Enemy team"), h("ul", { className: "seats" }, board.theirs.map((one) => seat(one, false))), damage(board.theirs, "Their damage"), champion > 0 && matchups(board.theirs, champion, role))),
     h("div", { className: "act" }, h("p", { className: "grow quiet", role: "status" }, live.note || "Changes your League client only when you press the button."),
       live.link && h("button", { id: "lolalytics", className: "button large", onclick: () => api("lolalytics", {}) }, "Open Lolalytics"),

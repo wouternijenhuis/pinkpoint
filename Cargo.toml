@@ -1,6 +1,6 @@
 [package]
 name = "pinkpoint"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 license = "MIT"
 description = "Tiny Windows app that makes your mouse cursor big and pink (or yellow, or blue)"
@@ -12,8 +12,8 @@ serde_json = "1"
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"
-# Only for WebView2, which has no plain C interface.
-windows = { version = "0.62", features = ["Win32_System_Com", "Win32_UI_Shell"] }
+# Only for WebView2 and the picture decoder of Windows, which have no plain C interface.
+windows = { version = "0.62", features = ["Win32_Graphics_Imaging", "Win32_System_Com", "Win32_UI_Shell"] }
 windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",

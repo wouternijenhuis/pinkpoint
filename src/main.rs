@@ -5,6 +5,8 @@ mod api;
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]
+mod assets;
+#[cfg(windows)]
 mod companion;
 #[cfg(windows)]
 mod gdi;
@@ -16,6 +18,8 @@ mod lcu;
 mod overlay;
 #[cfg(windows)]
 mod panel;
+#[cfg(windows)]
+mod picture;
 #[cfg(windows)]
 mod shell;
 #[cfg(windows)]

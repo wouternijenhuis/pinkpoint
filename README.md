@@ -54,7 +54,7 @@ Off by default. Click the pink icon and choose **Turn on League companion**. It 
 
 - **Now** follows you. At home it shows your rank, tonight's matches, your LP over time and your champions. In a lobby it shows the group, with large buttons for the ready check. After that come champion select, the running game and the match that just ended.
 - **Champion select:** both teams, bans and the timer, with the rune pages that Riot recommends. One button saves runes and summoner spells in League. Pinkpoint names its page, for example "Malphite - Arcane Comet", and replaces only that page the next time. It leaves your other pages alone, and its own page too once you rename it.
-- **In game:** your CS per minute beside your own average, KDA, gold, vision, skills and the scoreboard. Three small panels can show runes, your numbers, and when Dragon and Baron come back. The timers count from the kills that the game announces, on normal Summoner's Rift only. You can move each panel or switch it off, and in a game the mouse goes straight through.
+- **In game:** your CS per minute beside your own average, KDA, gold, vision, skills and the scoreboard. [Small panels](#panels-in-the-game) show the rest on top of the game.
 - **Matches:** gold, experience, CS, kills and objectives on one timeline with a map, all ten players, their damage and their runes. Click a player to see their recent matches, as far as League shows them.
 - **Champions:** your results over time, lane opponents, items, runes and all abilities.
 - **Runes & items:** make a rune page or an item set and save it in League. Pinkpoint changes only the sets that it made.
@@ -68,6 +68,16 @@ League only gives the last 20 matches. Pinkpoint keeps the ones it has seen in `
 The window uses Microsoft Edge WebView2, which is part of Windows 11. Its page loads nothing from the internet. WebView2 itself is a Microsoft component with its own updates.
 
 It asks League itself, through the two services that the client and the game run on your own computer. Riot does not officially support other apps using the client's service, so a League update can break the companion.
+
+### Panels in the game
+
+Each panel has its own switch, size and see-through level under **Settings**, and you can drag it to another place. The mouse goes straight through. They need borderless or windowed mode.
+
+- **Your numbers:** CS, KDA and gold, with your own average on Summoner's Rift.
+- **Dragon and Baron:** counted from the kills that the game announces, on Summoner's Rift only. In Swiftplay it shows Elder Dragon and the first Baron, because Riot publishes no other times for that mode.
+- **Skill order, item set and notes:** what you chose yourself for this champion, with your level marked and a tick at each item you carry. Notes can be about one lane opponent. Choose them in champion select, or on the page of a champion under **For the game**. They stay the same during a game: Pinkpoint does not tell you what to buy or do next.
+
+`Ctrl+Alt+H` hides or shows all of them, and `Ctrl+Alt+N` only your notes. You can choose other keys. Pinkpoint takes these keys only while the game is in front.
 
 ### Your own statistics
 

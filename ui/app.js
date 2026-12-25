@@ -7,6 +7,7 @@ import * as champions from "./champions.js";
 import * as tiers from "./tiers.js";
 import * as builds from "./builds.js";
 import * as settings from "./settings.js";
+import { leavePlan } from "./plan.js";
 
 const PAGES = [
   ["now", "Now", "M3 11l9-8 9 8M5 9.5V20h5v-6h4v6h5V9.5"],
@@ -58,6 +59,7 @@ function draw() {
   if (!same) {
     if (shown === "#settings") settings.left();
     now.forget();
+    leavePlan();
     delete main.dataset.moment;
     if (page === "matches" && shown !== "" && (id || more)) matches.show(id ? Number(id) : null, more);
     else if (page === "matches" && id) matches.show(Number(id));

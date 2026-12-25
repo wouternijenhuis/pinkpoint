@@ -1,11 +1,17 @@
 //! Watches League from a separate thread, so a slow answer never delays the cursor.
 
+use crate::assets::Assets;
 use crate::lcu::{Client, Lcu};
+use crate::panel::Item;
+use crate::picture::{self, Picture};
+use crate::shell;
 use pinkpoint::league::{self, Game, Pick, RunePage, SaveTo, Watched};
+use pinkpoint::plans::Plans;
+use pinkpoint::profile;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 use windows_sys::Win32::Foundation::HWND;
@@ -14,6 +20,17 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 /// Tells the main window to show `Companion::view`. Repeats while there is something to show, so
 /// the panel follows the League window.
 pub const WM_COMPANION: u32 = WM_APP + 2;
+
+/// What the user chose before the game, as the panels show it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Prepared {
+    /// The skill of each level.
+    pub skills: Option<String>,
+    /// Groups of items.
+    pub build: Vec<(String, Vec<Item>)>,
+    /// Who each note is about, and the note.
+    pub notes: Vec<(String, String)>,
+}
 
 /// What there is to show right now.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -39,7 +56,7 @@ pub enum View {
         /// Both teams, bans and the clock.
         board: Value,
     },
-    Game(Game),
+    Game(Game, Prepared),
 }
 
 impl View {
@@ -47,7 +64,7 @@ impl View {
         match self {
             Self::Nothing | Self::Waiting { .. } => None,
             Self::Draft { url, .. } => url.as_deref(),
-            Self::Game(game) => game.url.as_deref(),
+            Self::Game(game, _) => game.url.as_deref(),
         }
     }
 
@@ -74,7 +91,7 @@ impl View {
                 "note": note,
                 "link": url.is_some(),
             }),
-            Self::Game(game) => json!({
+            Self::Game(game, _) => json!({
                 "kind": "game",
                 "game": game.detail,
                 "link": game.url.is_some(),
@@ -93,6 +110,8 @@ enum Command {
 pub struct Companion {
     commands: Sender<Command>,
     pub lcu: Arc<Lcu>,
+    pub assets: Arc<Assets>,
+    plans: Arc<Mutex<Plans>>,
     view: Arc<Mutex<View>>,
 }
 
@@ -103,10 +122,14 @@ impl Companion {
         let shared = view.clone();
         let lcu = Arc::new(Lcu::new(enabled));
         let connection = lcu.clone();
+        let assets = Arc::new(Assets::new(lcu.clone()));
+        let file = shell::data_folder().map(|folder| folder.join("plans.json"));
+        let plans = Arc::new(Mutex::new(Plans::open(file)));
+        let league = League::new(lcu.clone(), assets.clone(), plans.clone());
         // A window handle is only a number, and PostMessageW works from any thread.
         let window = window as isize;
         thread::spawn(move || {
-            watch(&inbox, &connection, |view| {
+            watch(&inbox, league, |view| {
                 let mut shown = shared.lock().unwrap_or_else(PoisonError::into_inner);
                 let view = if connection.enabled() {
                     view
@@ -123,6 +146,8 @@ impl Companion {
         Self {
             commands,
             lcu,
+            assets,
+            plans,
             view,
         }
     }
@@ -132,6 +157,10 @@ impl Companion {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    pub fn plans(&self) -> MutexGuard<'_, Plans> {
+        self.plans.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn enable(&self, on: bool) {
@@ -144,8 +173,9 @@ impl Companion {
     }
 }
 
-fn watch(inbox: &Receiver<Command>, lcu: &Arc<Lcu>, show: impl Fn(View)) {
-    let mut league = League::new(lcu.clone());
+fn watch(inbox: &Receiver<Command>, mut league: League, show: impl Fn(View)) {
+    let lcu = league.lcu.clone();
+    picture::start();
     let mut wait = Duration::ZERO;
     loop {
         let command = if lcu.enabled() {
@@ -155,7 +185,9 @@ fn watch(inbox: &Receiver<Command>, lcu: &Arc<Lcu>, show: impl Fn(View)) {
             inbox.recv().map_err(|_| RecvTimeoutError::Disconnected)
         };
         match command {
-            Ok(Command::Switched) => league = League::new(lcu.clone()),
+            Ok(Command::Switched) => {
+                league = League::new(lcu.clone(), league.assets, league.plans);
+            }
             Ok(Command::SaveRunes(champion, page)) => league.save(champion, &page),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
@@ -192,10 +224,21 @@ struct League {
     watched: Option<(Option<i64>, Watched)>,
     /// Names of the group, by account number.
     names: HashMap<String, String>,
+    assets: Arc<Assets>,
+    plans: Arc<Mutex<Plans>>,
+    /// Read once per game, because these come from disk.
+    known: Option<Known>,
+    /// Items that were asked for in this game. `None` if there is no picture.
+    pictures: HashMap<i64, Option<Picture>>,
+}
+
+struct Known {
+    catalog: Arc<Value>,
+    matches: Vec<Value>,
 }
 
 impl League {
-    fn new(lcu: Arc<Lcu>) -> Self {
+    fn new(lcu: Arc<Lcu>, assets: Arc<Assets>, plans: Arc<Mutex<Plans>>) -> Self {
         Self {
             lcu,
             client: None,
@@ -208,6 +251,10 @@ impl League {
             lp_game: None,
             watched: None,
             names: HashMap::new(),
+            assets,
+            plans,
+            known: None,
+            pictures: HashMap::new(),
         }
     }
 
@@ -226,13 +273,18 @@ impl League {
         }
         if !matches!(phase, Some("InProgress" | "Reconnect") | None) {
             self.store_build();
+            self.known = None;
+            self.pictures.clear();
         }
         match phase {
             Some("ChampSelect") => self.draft().unwrap_or(View::Nothing),
             // Without an answer the client may be closed while a game is still running.
             Some("InProgress" | "Reconnect") | None => {
                 self.remembered = false;
-                self.game().map_or(View::Nothing, View::Game)
+                self.game().map_or(View::Nothing, |game| {
+                    let prepared = self.prepared(&game);
+                    View::Game(game, prepared)
+                })
             }
             Some(phase) => {
                 if matches!(phase, "WaitingForStats" | "PreEndOfGame" | "EndOfGame") {
@@ -356,11 +408,25 @@ impl League {
     }
 
     fn game(&mut self) -> Option<Game> {
+        let active = self.lcu.live("activeplayer")?;
+        if self.known.is_none()
+            && let Some(catalog) = self.assets.catalog()
+        {
+            let me = self.lcu.last_account().unwrap_or_default();
+            let matches = me["matches"].as_array().cloned().unwrap_or_default();
+            self.known = Some(Known { catalog, matches });
+        }
+        let usual = |alias: &str| {
+            let known = self.known.as_ref()?;
+            let (id, _) = profile::champion_by_alias(&known.catalog, alias)?;
+            profile::usual(&known.matches, id)
+        };
         let game = league::game(
-            &self.lcu.live("activeplayer")?,
+            &active,
             &self.lcu.live("playerlist")?,
             &self.lcu.live("gamestats")?,
             &self.lcu.live("eventdata")?,
+            usual,
         )?;
         let (id, watched) = self.watched.get_or_insert_default();
         watched.follow(&game.detail);
@@ -372,6 +438,51 @@ impl League {
                 .filter(|&id| id > 0);
         }
         Some(game)
+    }
+
+    /// The user's own choices for this champion, with a tick at what is in the bag already.
+    fn prepared(&mut self, game: &Game) -> Prepared {
+        let Some(known) = &self.known else {
+            return Prepared::default();
+        };
+        let find = |alias: &str| profile::champion_by_alias(&known.catalog, alias);
+        let Some((id, champion)) = find(&game.champion) else {
+            return Prepared::default();
+        };
+        let enemy = game.enemy.as_deref().and_then(find);
+        let (skills, build, notes) = {
+            let plans = self.plans.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut notes = Vec::new();
+            if let Some((enemy, name)) = enemy
+                && let Some(note) = plans.note(id, enemy)
+            {
+                notes.push((format!("{champion} against {name}"), note.to_owned()));
+            }
+            if let Some(note) = plans.note(id, 0) {
+                notes.push((format!("{champion} in general"), note.to_owned()));
+            }
+            (plans.order(id), plans.build(id), notes)
+        };
+        let mut item = |id: i64| Item {
+            picture: self
+                .pictures
+                .entry(id)
+                .or_insert_with(|| {
+                    let file = self.assets.picture("item", u32::try_from(id).ok()?)?;
+                    picture::decode(&file)
+                })
+                .clone(),
+            owned: game.items.contains(&id),
+        };
+        let build = build
+            .into_iter()
+            .map(|(name, ids)| (name, ids.into_iter().map(&mut item).collect()))
+            .collect();
+        Prepared {
+            skills,
+            build,
+            notes,
+        }
     }
 
     /// Called once the game is over.

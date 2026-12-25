@@ -36,6 +36,12 @@ pub const ID_PANELS_STAY: usize = 41;
 pub const ID_PANELS_BACK: usize = 42;
 pub const ID_UPDATES: usize = 43;
 pub const ID_RESTART: usize = 44;
+/// Plus the number of the panel times the number of sizes, plus the size.
+pub const ID_SIZE: usize = 100;
+/// The same, for how solid it is.
+pub const ID_SOLID: usize = 200;
+/// Plus 256 for the second hotkey, plus the letter.
+pub const ID_HOTKEY: usize = 1024;
 
 fn icon_data(window: HWND) -> NOTIFYICONDATAW {
     NOTIFYICONDATAW {
