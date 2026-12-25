@@ -26,13 +26,16 @@ pub const ID_EXIT: usize = 4;
 pub const ID_COMPANION: usize = 5;
 pub const ID_LOLALYTICS: usize = 6;
 pub const ID_OPEN: usize = 7;
+pub const ID_UPDATE: usize = 9;
 pub const ID_COLOUR: usize = 10;
 pub const ID_SHAPE: usize = 20;
-/// These four are only in the window, not in the menu.
+/// From here on, these are only in the window, not in the menu.
 pub const ID_PANEL: usize = 30;
 pub const ID_MOVE_PANELS: usize = 40;
 pub const ID_PANELS_STAY: usize = 41;
 pub const ID_PANELS_BACK: usize = 42;
+pub const ID_UPDATES: usize = 43;
+pub const ID_RESTART: usize = 44;
 
 fn icon_data(window: HWND) -> NOTIFYICONDATAW {
     NOTIFYICONDATAW {
@@ -87,8 +90,14 @@ pub fn remove(window: HWND) {
 }
 
 /// Shows the menu. The choice arrives later as WM_COMMAND. `matchup` tells whether there is a
-/// champion to look up.
-pub fn show_menu(window: HWND, config: &Config, last_app: Option<&str>, matchup: bool) {
+/// champion to look up, and `newer` is the version to update to.
+pub fn show_menu(
+    window: HWND,
+    config: &Config,
+    last_app: Option<&str>,
+    matchup: bool,
+    newer: Option<&str>,
+) {
     // SAFETY: the menu is destroyed below, and AppendMenuW copies the text.
     unsafe {
         let menu = CreatePopupMenu();
@@ -105,6 +114,9 @@ pub fn show_menu(window: HWND, config: &Config, last_app: Option<&str>, matchup:
 
         item(ID_OPEN, "Open Pinkpoint", false);
         SetMenuDefaultItem(menu, ID_OPEN as u32, 0);
+        if let Some(version) = newer {
+            item(ID_UPDATE, &format!("Update to {version}"), false);
+        }
         line();
         item(ID_ENABLED, "Enabled\tCtrl+Alt+P", config.enabled);
         line();

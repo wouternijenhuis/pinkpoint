@@ -29,10 +29,12 @@ const tools = { draw: () => draw(), turnOn, refresh, openPlayer, goHome };
 function drawRail() {
   const [page] = route();
   const text = now.moment(app.live);
+  const newer = app.live?.update;
   const link = ([id, label, path], index) => h("a", { href: `#${id}`, id: `rail-${id}`, "aria-current": id === page ? "page" : null, title: `Alt+${index + 1}` },
-    h("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" }, h("path", { d: path })), h("span", null, id === "now" && text ? text : label, id === "now" && h("time", { "aria-hidden": "true" })), id === "now" && text && h("span", { className: "point", "aria-hidden": "true" }));
+    h("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" }, h("path", { d: path })), h("span", null, id === "now" && text ? text : label, id === "now" && h("time", { "aria-hidden": "true" })), id === "now" && text && h("span", { className: "point", "aria-hidden": "true" }),
+    id === "settings" && newer && [h("span", { className: "point", "aria-hidden": "true" }), h("span", { className: "hidden" }, `, version ${newer} is ready`)]);
   const state = { on: "League is open", closed: "League is closed", off: "Companion is off" }[app.me?.state] || "";
-  const state_ = JSON.stringify([page, text, state]);
+  const state_ = JSON.stringify([page, text, state, newer]);
   const rail = document.getElementById("rail");
   // Only this text changes each second, so nobody loses the focus or a click.
   const time = () => { rail.querySelector("time").textContent = now.left() && ` ${now.left()}`; };
@@ -140,6 +142,7 @@ async function look() {
   app.live = live;
   now.follow(live);
   drawRail();
+  if (live.show_update) location.hash = "#settings";
   if (route()[0] === "now") now.draw(tools);
   if (over) refresh();
   if (began) tiers.loadStatistics().then((all) => { if (all?.matches && route()[0] === "now") { now.forget(); now.draw(tools); } });

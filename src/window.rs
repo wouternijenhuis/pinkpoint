@@ -2,6 +2,7 @@
 
 use crate::api::{Api, Reply};
 use crate::companion::Companion;
+use crate::updater::Updater;
 use crate::{shell, tray};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -83,7 +84,7 @@ thread_local! {
 }
 
 /// Opens the window, or brings it to the front.
-pub fn open(companion: Arc<Companion>, owner: HWND) {
+pub fn open(companion: Arc<Companion>, updater: Arc<Updater>, owner: HWND) {
     let window = OPEN.load(Ordering::SeqCst) as HWND;
     if !window.is_null() {
         // SAFETY: at worst the window has just closed, and then these calls do nothing.
@@ -95,7 +96,7 @@ pub fn open(companion: Arc<Companion>, owner: HWND) {
         }
         return;
     }
-    let api = Arc::new(Api::new(companion, owner));
+    let api = Arc::new(Api::new(companion, updater, owner));
     let owner = owner as isize;
     thread::spawn(move || {
         let Ok(_alone) = STARTING.try_lock() else {
@@ -544,7 +545,9 @@ mod tests {
     #[test]
     #[ignore = "opens a window for a few seconds"]
     fn shows_the_page() {
-        open(Arc::new(Companion::new(null_mut(), true)), null_mut());
+        let companion = Arc::new(Companion::new(null_mut(), true));
+        let updater = Arc::new(Updater::new(null_mut(), companion.clone()));
+        open(companion, updater, null_mut());
         thread::sleep(Duration::from_secs(7));
         let window = OPEN.load(Ordering::SeqCst) as HWND;
         assert!(!window.is_null(), "the window did not open");
@@ -596,8 +599,9 @@ mod tests {
     #[ignore = "opens a window for a few seconds"]
     fn survives_closing_while_it_loads() {
         let companion = Arc::new(Companion::new(null_mut(), false));
+        let updater = Arc::new(Updater::new(null_mut(), companion.clone()));
         for wait in [0, 20, 100, 300] {
-            open(companion.clone(), null_mut());
+            open(companion.clone(), updater.clone(), null_mut());
             while OPEN.load(Ordering::SeqCst) == 0 {
                 thread::sleep(Duration::from_millis(1));
             }

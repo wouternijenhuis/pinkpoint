@@ -7,3 +7,4 @@ pub mod league;
 pub mod profile;
 pub mod store;
 pub mod tint;
+pub mod update;

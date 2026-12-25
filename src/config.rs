@@ -67,6 +67,8 @@ pub struct Config {
     pub shape: Shape,
     /// Whether to show runes and game statistics for League.
     pub companion: bool,
+    /// Whether to ask GitHub for a newer version once a day.
+    pub updates: bool,
     /// In the order of `Panel::ALL`.
     pub panels: [PanelChoice; 3],
     /// File names of the games that get the overlay.
@@ -80,6 +82,7 @@ impl Default for Config {
             colour: Colour::Pink,
             shape: Shape::Point,
             companion: false,
+            updates: true,
             panels: [PanelChoice {
                 shown: true,
                 place: None,
@@ -111,6 +114,7 @@ impl Config {
                     }
                 }
                 "companion" => config.companion = value == "true",
+                "updates" => config.updates = value != "false",
                 key if key.starts_with("panel.") => {
                     if let Some(index) = Panel::ALL.iter().position(|p| p.name() == &key[6..]) {
                         config.panels[index].shown = value != "false";
@@ -135,11 +139,12 @@ impl Config {
 
     pub fn to_text(&self) -> String {
         let mut text = format!(
-            "enabled={}\ncolour={}\nshape={}\ncompanion={}\n",
+            "enabled={}\ncolour={}\nshape={}\ncompanion={}\nupdates={}\n",
             self.enabled,
             self.colour.name(),
             self.shape.name(),
-            self.companion
+            self.companion,
+            self.updates
         );
         for (panel, choice) in Panel::ALL.iter().zip(&self.panels) {
             text.push_str(&format!("panel.{}={}\n", panel.name(), choice.shown));
@@ -191,6 +196,7 @@ mod tests {
             colour: Colour::Blue,
             shape: Shape::Target,
             companion: true,
+            updates: false,
             games: vec![LEAGUE.to_owned(), "Döta=2.exe".to_owned()],
             ..config
         };
@@ -214,6 +220,6 @@ mod tests {
         assert_eq!(config.shape, Shape::Point);
         assert_eq!(config.panel(Panel::Runes), Config::default().panels[0]);
         assert_eq!(config.panel(Panel::Timers).place, Some((1000, 0)));
-        assert!(config.enabled && !config.companion && config.games.is_empty());
+        assert!(config.enabled && config.updates && !config.companion && config.games.is_empty());
     }
 }

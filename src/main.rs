@@ -23,6 +23,8 @@ mod system;
 #[cfg(windows)]
 mod tray;
 #[cfg(windows)]
+mod updater;
+#[cfg(windows)]
 mod window;
 
 #[cfg(windows)]
