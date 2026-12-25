@@ -1,21 +1,31 @@
 // The four tabs with everything about one match.
 
 import { app, h, picture, name, championName, sideName, ROLES, count, thousands, short, clock, perMinute, percent, ratio, kdaText, sum, tone, usual, itemRow, fact, meter, panel, tabs } from "./core.js";
+import { review, reached, goalText } from "./coach.js";
 import { chart, minuteTicks, killMap, when } from "./chart.js";
 
 /** Stays the same from match to match, so two matches are easy to compare. */
 let tab = "overview";
+/** The minute that the timeline opens at, after a click on a moment. */
+let minute = null;
 
 export function matchView(match, line, tools, start) {
   tab = start || tab;
   const place = h("div", { className: "stack", role: "tabpanel" });
   const holder = h("div", { className: "stack" });
+  minute = null;
   const views = { overview, timeline, teams, runes };
+  const show = (at) => {
+    minute = Math.floor(at / 60);
+    change("timeline");
+    minute = null;
+    place.querySelector(".chart svg")?.focus({ preventScroll: true });
+  };
   const change = (to) => {
     tab = to;
     holder.replaceChildren(tabs("details", [["overview", "Overview"], ["timeline", "Timeline"], ["teams", "Teams"], ["runes", "Runes"]], tab, change), place);
     place.setAttribute("aria-labelledby", `tab-details-${tab}`);
-    place.replaceChildren(...[views[tab](match, line, tools)].flat(Infinity).filter(Boolean));
+    place.replaceChildren(...[views[tab](match, line, tools, show)].flat(Infinity).filter(Boolean));
   };
   change(tab);
   return holder;
@@ -42,7 +52,7 @@ function rival(match) {
 
 /* Overview */
 
-function overview(match, line) {
+function overview(match, line, tools, show) {
   const { me, foe } = rival(match);
   // In Arena everybody is in one list, so there is no share of a team.
   const team = match.teams.length === 2 && match.teams.find((one) => one.id === match.me?.team);
@@ -54,12 +64,26 @@ function overview(match, line) {
       fact("Damage", short(line.damage), team && `${percent(line.damage, sum(team.players, "damage"))} of the team`),
       fact("Gold", short(line.gold), `${Math.round(line.gold / Math.max(1, line.length / 60))} per minute`),
       fact("Vision score", line.vision)),
+    coaching(match, line, show),
     h("div", { className: "halves" },
       versusUsual(match, line),
       foe && versusFoe(me, foe)),
     built(line),
     sorted(match).map((one) => scoreboard(match, one, line)),
   ];
+}
+
+/** What stood out, only in the user's own matches. */
+function coaching(match, line, show) {
+  if (app.other) return null;
+  const found = review(match, line, usual(line.champion, line.id));
+  if (!found) return null;
+  const list = (title, look, all, none) => panel(title, all.length ? h("ul", { className: "moments" }, all.map((one) => h("li", { className: look },
+    h("div", { className: "grow" }, h("p", { className: "strong" }, one.title), one.text && h("p", { className: "quiet small" }, one.text)),
+    one.at !== null && match.lead.length > 1 && h("button", { className: "link", "aria-label": `Show ${clock(one.at)} in the timeline`, onclick: () => show(one.at) }, `Show ${clock(one.at)}`)))) : h("p", { className: "quiet" }, none));
+  const goals = (app.me?.goals || []).map((goal) => [goal, reached(goal, line)]).filter(([, met]) => met !== null);
+  return [h("div", { className: "halves" }, list("What went well", "good", found.good, "Nothing stood out."), list("What cost you", "cost", found.cost, "Nothing stood out.")),
+    goals.length > 0 && panel("Your goals", h("ul", { className: "lines" }, goals.map(([goal, met]) => h("li", null, h("span", { className: `strong ${met ? "win" : "loss"}` }, met ? "✓ Reached" : "✕ Missed"), h("span", null, goalText(goal))))))];
 }
 
 /** One comparison, with the player's own games. Nobody else's numbers are needed for that. */
@@ -171,7 +195,7 @@ function timeline(match) {
   const read = (minute) => [h("b", null, `${minute} min`), h("span", null, `Team ${ahead(match.lead[minute])}`),
     mine && [h("span", null, `Level ${value("level", minute)}`), h("span", null, `${short(value("gold", minute))} gold${gap("gold", minute)}`), h("span", null, `${value("cs", minute)} CS${gap("cs", minute)}`)]];
   const graph = chart({
-    last, tracks, ticks: minuteTicks(last), read, moved, start: Math.round(last / 2),
+    last, tracks, ticks: minuteTicks(last), read, moved, start: Math.min(last, minute ?? Math.round(last / 2)),
     story: `Timeline of ${last} minutes. Gold difference of the teams: best ${ahead(Math.max(...match.lead))}, worst ${ahead(Math.min(...match.lead))}, at the end ${ahead(match.lead[last])}.`,
     table: [["Minute", "Team gold", ...(mine ? ["gold", "XP", "CS"].map((what) => `${mineIs()} ${what}`).concat("Level") : []), "Events"], match.lead.map((lead, minute) => [minute, ahead(lead),
       ...(mine ? ["gold", "xp", "cs", "level"].map((key) => thousands(value(key, minute))) : []),

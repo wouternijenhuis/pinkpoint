@@ -100,7 +100,7 @@ main { overflow-y: auto; overflow-x: hidden; min-width: 0; scrollbar-gutter: sta
 .button:disabled, .button[aria-disabled="true"] { opacity: .55; cursor: default; }
 .link { color: inherit; background: none; border: 0; padding: 2px 0; min-height: 24px; text-align: left; text-decoration: underline; text-decoration-color: var(--edge); text-underline-offset: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .link:hover { text-decoration-color: var(--pink); }
-select, textarea, input[type="search"], input[type="text"] { min-height: 36px; padding: 6px 12px; border-radius: 8px; border: 1px solid var(--edge); background: var(--surface); max-width: 100%; }
+select, textarea, input[type="search"], input[type="text"], input[type="number"] { min-height: 36px; padding: 6px 12px; border-radius: 8px; border: 1px solid var(--edge); background: var(--surface); max-width: 100%; }
 input::placeholder { color: var(--quiet); opacity: 1; }
 input[type="checkbox"], input[type="radio"] { appearance: none; width: 20px; height: 20px; margin: 0; flex: none; border: 2px solid var(--edge); border-radius: 4px; background: transparent; display: grid; place-items: center; cursor: pointer; transition: background 120ms, border-color 120ms; }
 input[type="radio"] { border-radius: 50%; }
@@ -157,6 +157,16 @@ input[role="switch"]:checked::before { background: var(--on-pink); transform: tr
 .legend .magic { background: #7b83f0; }
 .legend .true { background: #d8d2de; }
 .lines { display: grid; gap: 8px; }
+.moments { display: grid; gap: 12px; }
+.moments > li { display: flex; align-items: start; gap: 12px; padding-left: 12px; border-left: 3px solid var(--line); }
+.moments > .good { border-color: var(--win); }
+.moments > .cost { border-color: var(--loss); }
+.moments .link { white-space: nowrap; }
+.goals { display: grid; gap: 16px; }
+.goals > li { display: grid; gap: 6px; }
+.goal-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.goal-form input { width: 88px; }
+.older { display: grid; gap: 8px; justify-items: start; padding: 16px; }
 .lines > li { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .lines > li > .grow, .grow { flex: 1; min-width: 0; }
 .ideas > li { align-items: start; }

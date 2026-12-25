@@ -1,6 +1,6 @@
 // The list of matches with the details of one beside it.
 
-import { app, main, small, h, api, picture, person, championName, queueName, count, clock, time, perMinute, ratio, kdaText, kda, wins, losses, tone, signed, day, counted, itemRow, select, scene, rankText, record, nothingYet } from "./core.js";
+import { app, main, small, h, api, tell, picture, person, championName, queueName, count, clock, time, perMinute, ratio, kdaText, kda, wins, losses, tone, signed, day, counted, itemRow, select, scene, rankText, record, nothingYet } from "./core.js";
 import { matchView } from "./match.js";
 
 let filters = { queue: "", champion: "", custom: false };
@@ -104,13 +104,46 @@ export function draw(tools) {
         all.some((game) => game.custom) && h("label", { className: "tick" }, h("input", {
           type: "checkbox", id: "custom", checked: filters.custom, onchange: (event) => set("custom")(event.target.checked),
         }), "Custom games")),
-      list);
+      list, !app.other && games.length > 0 && older(tools));
   // An open match stays as it is, with its place and its tab, while the list is drawn again.
   const open = document.getElementById("browse");
   if (open) open.querySelector(".list").replaceWith(listing);
   else main.replaceChildren(h("div", { id: "browse", className: "browse" }, listing, h("section", { className: "detail", "aria-label": "Match details", tabindex: "-1" })));
   setReading(reading);
   drawDetail(tools);
+}
+
+let counter = null;
+
+/** League lists only the last 20 matches. Riot knows more, for somebody with an own key. */
+function older(tools) {
+  const place = h("div", { className: "older" });
+  const fill = () => {
+    if (!counter) return;
+    const left = app.me.older;
+    const can = counter.running && app.me.state === "on";
+    const text = left ? `Fetching older matches, ${left} to go. This stops while you play.`
+      : counter.asked ? can ? "Asking Riot for older matches. This can take a few minutes." : "Riot is asked for older matches as soon as counting runs."
+      : counter.older === -1 ? "Riot did not tell your older matches. Try again later."
+      : counter.older !== null ? "These are all the matches that Riot and League still have, up to 300."
+      : can ? "League lists only your last 20 matches. With your own key, Riot tells the older ones."
+      : "League lists only your last 20 matches. Pinkpoint keeps every match it has seen.";
+    place.replaceChildren(h("p", { className: "quiet small", role: "status" }, text),
+      can && !left && !counter.asked && (counter.older === null || counter.older === -1) ? h("button", { id: "older", className: "button", onclick: async () => {
+        if (!await api("older", {})) return tell("This did not work. Try again");
+        await look();
+        tools.refresh();
+      } }, "Get older matches") : "");
+  };
+  const look = async () => {
+    counter = await api("counter");
+    fill();
+    // The list is only drawn again when the matches change.
+    if (counter?.asked) setTimeout(() => { if (place.isConnected) look(); }, 5000);
+  };
+  fill();
+  look();
+  return place;
 }
 
 /** Whose matches these are, if they are not the user's own. */

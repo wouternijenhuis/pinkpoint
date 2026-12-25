@@ -188,7 +188,7 @@ export function usual(champion, without) {
   const shared = games.filter((game) => game.team_kills > 0);
   const deaths = Math.max(1, sum(games, "deaths"));
   return {
-    games: games.length, own: same.length >= 5,
+    games: games.length, own: same.length >= 5, deaths: sum(games, "deaths") / games.length,
     cs: sum(games, "cs") / minutes, gold: sum(games, "gold") / minutes, damage: sum(games, "damage") / minutes,
     vision: sum(games, "vision") / minutes, kda: (sum(games, "kills") + sum(games, "assists")) / deaths,
     kills: shared.length >= 3 ? (sum(shared, "kills") + sum(shared, "assists")) / sum(shared, "team_kills") : null,

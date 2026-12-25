@@ -6,6 +6,7 @@ import * as matches from "./matches.js";
 import * as champions from "./champions.js";
 import * as tiers from "./tiers.js";
 import * as builds from "./builds.js";
+import * as progress from "./progress.js";
 import * as settings from "./settings.js";
 import { leavePlan } from "./plan.js";
 
@@ -15,6 +16,7 @@ const PAGES = [
   ["champions", "Champions", "M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6zM9 11h1M14 11h1M10 15h4"],
   ["tiers", "Tier list", "M5 20V10M12 20V4M19 20v-7"],
   ["builds", "Runes & items", "M12 3l8 9-8 9-8-9zM12 8v8M9 12h6"],
+  ["progress", "Progress", "M4 19h16M5 15l4-5 4 3 6-8M15 5h4v4"],
   ["settings", "Settings", "M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4"],
 ];
 
@@ -42,7 +44,7 @@ function drawRail() {
   if (rail.dataset.shown === state_) return time();
   rail.dataset.shown = state_;
   const kept = rail.contains(document.activeElement) && document.activeElement.id;
-  rail.replaceChildren(...PAGES.slice(0, 5).map(link), h("span", { className: "grow" }), link(PAGES[5], 5), h("p", { className: "state" }, state));
+  rail.replaceChildren(...PAGES.slice(0, -1).map(link), h("span", { className: "grow" }), link(PAGES.at(-1), PAGES.length - 1), h("p", { className: "state" }, state));
   time();
   if (kept) document.getElementById(kept)?.focus();
 }
@@ -70,7 +72,7 @@ function draw() {
   }
   shown = location.hash;
   drawRail();
-  ({ now: () => now.draw(tools), matches: () => matches.draw(tools), champions: () => champions.draw(tools, id, more), tiers: tiers.draw, builds: builds.draw, settings: () => settings.draw(tools) })[page]();
+  ({ now: () => now.draw(tools), matches: () => matches.draw(tools), champions: () => champions.draw(tools, id, more), tiers: tiers.draw, builds: builds.draw, progress: () => progress.draw(tools), settings: () => settings.draw(tools) })[page]();
   if (same) {
     main.scrollTop = scroll[0];
     const list = main.querySelector(".keep");
@@ -133,7 +135,7 @@ async function refresh() {
   }
   drawRail();
   const [page] = route();
-  if (page === "now" || (page === "builds" && switched) || (!app.other && (page === "matches" || page === "champions")) || (nameless && page !== "settings")) draw();
+  if (page === "now" || page === "progress" || (page === "builds" && switched) || (!app.other && (page === "matches" || page === "champions")) || (nameless && page !== "settings")) draw();
 }
 
 async function look() {

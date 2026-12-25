@@ -6,8 +6,8 @@ use serde_json::{Value, json};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::thread::{self, Thread};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 use std::{env, fs};
@@ -20,6 +20,9 @@ use windows_sys::w;
 
 /// After it stopped by itself, it gets another chance after this long.
 const AGAIN: Duration = Duration::from_secs(60);
+
+/// What came of the last question about older matches, for the window.
+static OLDER: Mutex<Value> = Mutex::new(Value::Null);
 
 static WANTED: AtomicBool = AtomicBool::new(false);
 static WATCH: OnceLock<Thread> = OnceLock::new();
@@ -45,6 +48,33 @@ fn status() -> Value {
         .and_then(|folder| fs::read(folder.join("statistics-status.json")).ok())
         .and_then(|text| serde_json::from_slice(&text).ok())
         .unwrap_or_default()
+}
+
+/// Asks for the numbers of older matches of the account that played in `known`. The program does it
+/// between its own requests, because Riot's limit is for both together.
+pub fn ask_older(known: &Value) -> Option<()> {
+    let folder = shell::data_folder()?;
+    let file = folder.join("history-wanted.json");
+    let new = file.with_extension("new");
+    fs::write(&new, known.to_string()).ok()?;
+    fs::rename(new, file).ok()?;
+    *OLDER.lock().unwrap_or_else(PoisonError::into_inner) = Value::Null;
+    Some(())
+}
+
+/// The answer: the number of the match that was asked with, and those of the older ones.
+pub fn take_older() -> Option<(i64, Vec<i64>)> {
+    let file = shell::data_folder()?.join("history-found.json");
+    let text = fs::read(&file).ok()?;
+    fs::remove_file(&file).ok()?;
+    let found: Value = serde_json::from_slice(&text).ok()?;
+    let ids: Option<Vec<i64>> = found["ids"]
+        .as_array()
+        .map(|ids| ids.iter().filter_map(Value::as_i64).collect());
+    *OLDER.lock().unwrap_or_else(PoisonError::into_inner) =
+        json!(ids.as_ref().map_or(-1, |ids| ids.len() as i64));
+    let known = found["match"].as_str()?.split_once('_')?.1.parse().ok()?;
+    Some((known, ids?))
 }
 
 /// Another key is needed before it makes sense to try again.
@@ -123,6 +153,12 @@ pub fn set(wanted: bool) {
 /// For the window.
 pub fn describe() -> Value {
     let running = is_running();
+    // Until the answer has been taken in, too.
+    let asked = shell::data_folder().is_some_and(|folder| {
+        ["history-wanted.json", "history-found.json"]
+            .iter()
+            .any(|name| folder.join(name).exists())
+    });
     let state = status()["state"].clone();
     let shown = running || is_refused() || state == "failed";
     json!({
@@ -130,6 +166,8 @@ pub fn describe() -> Value {
         "key": key_saved().is_some(),
         "wanted": WANTED.load(Ordering::SeqCst),
         "running": running,
+        "asked": asked,
+        "older": *OLDER.lock().unwrap_or_else(PoisonError::into_inner),
         "state": if shown { state } else { Value::Null },
     })
 }

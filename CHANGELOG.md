@@ -2,6 +2,14 @@
 
 The release workflow publishes the part of the version as release notes, and Pinkpoint shows them under **Settings**, **Updates**. So keep each line short and plain.
 
+## 0.7.0
+
+- After a match on Summoner's Rift you see what went well and what cost you, with the moment on the timeline.
+- New page **Progress**: your last matches against the ones before, per role and champion, and what often comes back.
+- Set your own goals, such as CS per minute. Each match shows whether you reached them.
+- Lane opponents are found in many more matches.
+- With your own Riot key and the separate counting program, one click gets up to 300 older matches.
+
 ## 0.6.0
 
 - Champion select gives several pick and ban ideas, each with its reason, from your own results.

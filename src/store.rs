@@ -1,8 +1,19 @@
 //! What Pinkpoint remembers about one League account: matches, LP changes and its rune page.
 
+use crate::profile::ROLES;
 use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
+
+const MOST_GOALS: usize = 5;
+/// What a goal can be about, with the highest number that makes sense.
+const GOALS: [(&str, f64); 5] = [
+    ("cs", 15.0),
+    ("cs10", 150.0),
+    ("deaths", 20.0),
+    ("vision", 5.0),
+    ("kills", 100.0),
+];
 
 pub struct Store {
     file: PathBuf,
@@ -61,17 +72,27 @@ impl Store {
         self.save_if_changed(&before);
     }
 
+    /// Older matches, each with what `add_matchup` takes.
+    pub fn add_older(&mut self, matches: Vec<(i64, (Value, Value))>) {
+        let before = self.data.clone();
+        for (id, (line, matchup)) in matches {
+            self.set("matches", &id.to_string(), line);
+            self.set("matchups", &id.to_string(), matchup);
+        }
+        self.save_if_changed(&before);
+    }
+
     pub fn add_lp(&mut self, game: i64, change: i64) {
         let before = self.data.clone();
         self.set("lp", &game.to_string(), json!(change));
         self.save_if_changed(&before);
     }
 
-    /// Matches whose lane opponent was never looked up, newest first.
+    /// Matches whose lane opponent and moments were never looked up, newest first.
     pub fn without_matchup(&self) -> Vec<i64> {
         self.matches()
             .iter()
-            .filter(|one| one["custom"] != true && one["versus"].is_null())
+            .filter(|one| one["custom"] != true && one["moments"].is_null())
             .filter_map(|one| one["id"].as_i64())
             .collect()
     }
@@ -80,6 +101,55 @@ impl Store {
         let before = self.data.clone();
         self.set("matchups", &game.to_string(), matchup);
         self.save_if_changed(&before);
+    }
+
+    /// Matches from before League's own list, which are still to be fetched, newest first.
+    pub fn older(&self) -> Vec<i64> {
+        let known = |id: &i64| self.data["matches"][id.to_string()].is_object();
+        self.data["older"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_i64)
+            .filter(|id| !known(id))
+            .collect()
+    }
+
+    pub fn set_older(&mut self, ids: &[i64]) {
+        let before = self.data.clone();
+        self.data["older"] = json!(ids);
+        self.save_if_changed(&before);
+    }
+
+    /// Whether a match is one of this account.
+    pub fn has_match(&self, id: i64) -> bool {
+        self.data["matches"][id.to_string()].is_object()
+    }
+
+    pub fn goals(&self) -> Value {
+        Some(self.data["goals"].clone())
+            .filter(Value::is_array)
+            .unwrap_or_else(|| json!([]))
+    }
+
+    /// What the player wants to reach. `None` if something in it is not a goal.
+    pub fn set_goals(&mut self, goals: &Value) -> Option<()> {
+        let goals = goals.as_array().filter(|goals| goals.len() <= MOST_GOALS)?;
+        let mut kept = Vec::new();
+        for goal in goals {
+            let what = goal["what"].as_str()?;
+            let to = goal["to"].as_f64()?;
+            let role = goal["role"].as_str()?;
+            let (_, most) = GOALS.into_iter().find(|(name, _)| *name == what)?;
+            if !(0.0..=most).contains(&to) || !(role.is_empty() || ROLES.contains(&role)) {
+                return None;
+            }
+            kept.push(json!({"what": what, "to": to, "role": role}));
+        }
+        let before = self.data.clone();
+        self.data["goals"] = json!(kept);
+        self.save_if_changed(&before);
+        Some(())
     }
 
     /// The order of items and skills, which only somebody who watched the game knows.
@@ -206,7 +276,10 @@ mod tests {
             json!({"id": 2, "at": 20, "custom": true}),
         ]);
         assert_eq!(store.without_matchup(), [1]);
-        store.add_matchup(1, json!({"versus": 17, "role": "TOP"}));
+        // Without moments, League is asked again.
+        store.add_matchup(1, json!({"versus": 17, "role": "TOP", "moments": null}));
+        assert_eq!(store.without_matchup(), [1]);
+        store.add_matchup(1, json!({"versus": 17, "role": "TOP", "moments": {}}));
         store.add_build(1, json!({"skills": "QWE"}));
         // Seeing the match again keeps both.
         store.add_matches(vec![json!({"id": 1, "at": 10, "custom": false})]);
@@ -219,6 +292,47 @@ mod tests {
         let history = Store::open(&folder, "abc").unwrap().history();
         assert_eq!(history.as_array().unwrap().len(), 2);
         assert_eq!(history[1]["at"], 3);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn older_matches_are_known_once_they_are_there() {
+        let folder = folder("older");
+        let mut store = Store::open(&folder, "abc").unwrap();
+        store.add_matches(vec![json!({"id": 9, "at": 90})]);
+        store.set_older(&[9, 8, 7]);
+        assert_eq!(store.older(), [8, 7]);
+        store.add_older(vec![(
+            8,
+            (json!({"id": 8, "at": 80}), json!({"moments": {}})),
+        )]);
+        let store = Store::open(&folder, "abc").unwrap();
+        assert_eq!(store.older(), [7]);
+        assert!(store.has_match(8) && !store.has_match(7));
+        assert_eq!(store.matches()[1]["id"], 8);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn keeps_only_real_goals() {
+        let folder = folder("goals");
+        let mut store = Store::open(&folder, "abc").unwrap();
+        assert_eq!(store.goals(), json!([]));
+        let good = json!([{"what": "cs", "to": 7.5, "role": "TOP"}]);
+        store.set_goals(&good).unwrap();
+        for wrong in [
+            json!({}),
+            json!([{"what": "wins", "to": 1.0, "role": ""}]),
+            json!([{"what": "cs", "to": 99.0, "role": ""}]),
+            json!([{"what": "cs", "to": -1.0, "role": ""}]),
+            json!([{"what": "cs", "to": 7.0, "role": "MOON"}]),
+            json!([{"what": "cs", "to": "7", "role": ""}]),
+        ] {
+            assert_eq!(store.set_goals(&wrong), None, "{wrong}");
+        }
+        assert_eq!(Store::open(&folder, "abc").unwrap().goals(), good);
+        store.set_goals(&json!([])).unwrap();
+        assert_eq!(store.goals(), json!([]));
         fs::remove_dir_all(folder).unwrap();
     }
 

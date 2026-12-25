@@ -58,6 +58,8 @@ Off by default. Click the pink icon and choose **Turn on League companion**. It 
 - **While the game loads:** your results in the matchup, your plan and your notes for it.
 - **In game:** your CS per minute beside your own average, KDA, gold, vision, skills and the scoreboard. [Small panels](#panels-in-the-game) show the rest on top of the game.
 - **Matches:** gold, experience, CS, kills and objectives on one timeline with a map, all ten players, their damage and their runes. Click a player to see their recent matches, as far as League shows them.
+- **After a match:** what went well and what cost you, on Summoner's Rift: CS and gold against your lane opponent, deaths, vision and objectives. Most have a link to that moment on the timeline. It is counted from the match and from your own average, only for you, and it says when things happened, not why.
+- **Progress:** your last ten matches against the ten before, per role and champion, what often comes back, and your own goals.
 - **Champions:** your results over time, lane opponents, items, runes and all abilities.
 - **Runes & items:** make a rune page or an item set and save it in League. Pinkpoint changes only the sets that it made.
 - **Tier list, builds and counters:** only after you collect your own statistics, see below.
@@ -65,7 +67,7 @@ Off by default. Click the pink icon and choose **Turn on League companion**. It 
 
 Pinkpoint changes something in League only when you click. It never accepts a match, picks or bans a champion, or shows names that League hides. It also does not look up the rank or recent matches of the players in your game, because Riot has not allowed that.
 
-League only gives the last 20 matches. Pinkpoint keeps the ones it has seen in `%LOCALAPPDATA%\Pinkpoint`, so the list grows and you can read it while League is closed. LP per match, your LP over time, and the order of your items and skills exist only for games played while Pinkpoint runs.
+League only gives the last 20 matches. Pinkpoint keeps the ones it has seen in `%LOCALAPPDATA%\Pinkpoint`, so the list grows and you can read it while League is closed. While you count [your own statistics](#your-own-statistics), **Get older matches** under the list asks Riot for up to 300, with your key. LP per match, your LP over time, and the order of your items and skills exist only for games played while Pinkpoint runs.
 
 The window uses Microsoft Edge WebView2, which is part of Windows 11. Its page loads nothing from the internet. WebView2 itself is a Microsoft component with its own updates.
 

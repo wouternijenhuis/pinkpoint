@@ -22,7 +22,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 /// Everything that the page itself consists of.
-const FILES: [(&str, &str, &str); 15] = [
+const FILES: [(&str, &str, &str); 17] = [
     ("", HTML, include_str!("../ui/index.html")),
     ("app.css", CSS, include_str!("../ui/app.css")),
     ("app.js", JS, include_str!("../ui/app.js")),
@@ -31,6 +31,8 @@ const FILES: [(&str, &str, &str); 15] = [
     ("home.js", JS, include_str!("../ui/home.js")),
     ("now.js", JS, include_str!("../ui/now.js")),
     ("scout.js", JS, include_str!("../ui/scout.js")),
+    ("coach.js", JS, include_str!("../ui/coach.js")),
+    ("progress.js", JS, include_str!("../ui/progress.js")),
     ("matches.js", JS, include_str!("../ui/matches.js")),
     ("match.js", JS, include_str!("../ui/match.js")),
     ("champions.js", JS, include_str!("../ui/champions.js")),
@@ -95,7 +97,7 @@ impl Api {
         }
     }
 
-    fn lcu(&self) -> &Lcu {
+    fn lcu(&self) -> &Arc<Lcu> {
         &self.companion.lcu
     }
 
@@ -161,6 +163,8 @@ impl Api {
                 plans.change(champion, &change)?;
                 Some(plans.plan(champion))
             }
+            ("POST", ["api", "goals"]) => self.set_goals(&body()?),
+            ("POST", ["api", "older"]) => self.ask_older(),
             ("POST", ["api", "setup"]) => self.save_setup(&body()?),
             ("POST", ["api", "ready"]) => self.answer_ready(&body()?),
             ("POST", ["api", "bench"]) => self.swap_with_bench(&body()?),
@@ -186,9 +190,34 @@ impl Api {
         }
     }
 
+    /// Asks for matches from before League's own list, after a click only.
+    fn ask_older(&self) -> Option<Value> {
+        counter::ask_older(&self.lcu().known_match()?).map(|()| json!({}))
+    }
+
+    fn set_goals(&self, goals: &Value) -> Option<Value> {
+        let puuid = self.lcu().last_puuid()?;
+        self.lcu()
+            .with_store(&puuid, |store| store.set_goals(goals))??;
+        Some(json!({}))
+    }
+
     fn own_profile(&self) -> Value {
         let lcu = self.lcu();
+        if let Some((known, ids)) = counter::take_older()
+            && let Some(puuid) = lcu.last_puuid()
+        {
+            // Somebody may have logged in with another account in the meantime.
+            lcu.with_store(&puuid, |store| {
+                if store.has_match(known) {
+                    store.set_older(&ids);
+                }
+            });
+        }
         if let Some(mut shown) = lcu.remember_account() {
+            if shown["older"] != 0 {
+                lcu.fetch_older();
+            }
             shown["state"] = json!("on");
             return shown;
         }

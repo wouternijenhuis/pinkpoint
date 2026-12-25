@@ -46,7 +46,7 @@ There are two products, because Riot wants one registration per project and does
 | `GET /lol-summoner/v1/current-summoner` | Name and icon of the player |
 | `GET /lol-summoner/v2/summoners/puuid/{puuid}` | Names in the player's own lobby, and a player from a finished match after a click |
 | `GET /lol-ranked/v1/current-ranked-stats`, `/ranked-stats/{puuid}`, `/current-lp-change-notification` | Rank and LP over time, and the rank of a player from a finished match after a click |
-| `GET /lol-match-history/v1/products/lol/{puuid}/matches`, `/games/{id}`, `/game-timelines/{id}` | Match list and details of the player, and of a player from a finished match after a click |
+| `GET /lol-match-history/v1/products/lol/{puuid}/matches`, `/games/{id}`, `/game-timelines/{id}` | Match list and details of the player, with what went well and what cost them after the match, and of a player from a finished match after a click |
 | `GET /lol-champion-mastery/v1/local-player/champion-mastery` | Mastery of the player |
 | `GET /lol-lobby/v2/lobby` | Who is in the lobby |
 | `GET /lol-matchmaking/v1/ready-check`, `POST .../accept`, `POST .../decline` | Shows a found match, and answers after a click |
@@ -78,7 +78,7 @@ Pinkpoint does none of these four today.
 
 **Description**
 
-> A private program that counts win rates of champions, runes, items and matchups from ranked and ARAM matches, for the developer and a few friends. It uses the ranked lists and match data of the Riot API within the limits of a personal key. It stores only totals and no player data. The result is not published. Its source code is public, and anybody else who runs it needs their own key. The Pinkpoint app contains no win rates and no key, and only starts this program, if a user added it, and shows the file that it made. The developer gives that file to a few friends by hand.
+> A private program that counts win rates of champions, runes, items and matchups from ranked and ARAM matches, for the developer and a few friends. It uses the ranked lists and match data of the Riot API within the limits of a personal key. It stores only totals and no data about other players. When the user asks for it, it also gets the numbers of up to 300 of the user's own matches, so that the app can open them through the client. The result is not published. Its source code is public, and anybody else who runs it needs their own key. The Pinkpoint app contains no win rates and no key, and only starts this program, if a user added it, and shows the file that it made. The developer gives that file to a few friends by hand.
 
 ## After sending
 
