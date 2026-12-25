@@ -81,7 +81,9 @@ Each panel has its own switch, size and see-through level under **Settings**, an
 
 ### Your own statistics
 
-League has no win rates for everybody. The separate program in [`stats/`](stats/README.md) counts them from ranked matches with your own Riot key. It is for your own use, runs only when you start it, and is not in the download. Pinkpoint reads the result from your PC. Expect a few days of counting before rare champions mean something.
+League has no win rates for everybody. The separate program in [`stats/`](stats/README.md) counts them from ranked and ARAM matches with your own Riot key. It is for your own use and is not in the download. Put it beside Pinkpoint and you can switch it on under **Tier list**. It then counts while Pinkpoint runs, and waits while you play. Expect a few days of counting before rare champions mean something.
+
+You can give the result to a friend, who opens it under **Tier list**. It has only totals, nothing about players.
 
 ## Build
 

@@ -5,11 +5,14 @@ mod api;
 mod count;
 mod items;
 mod limit;
+mod quiet;
 
 use api::{Client, Stop};
-use count::Count;
-use items::Items;
+use count::{ARAM, Count, RANKED_SOLO, Verdict};
+use items::{HOWLING_ABYSS, Items, SUMMONERS_RIFT};
+use quiet::Quiet;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -17,10 +20,11 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const USAGE: &str = "\
-Usage: pinkpoint-stats [--platform euw1] [--tier EMERALD] [--minutes N]
+Usage: pinkpoint-stats [--platform euw1] [--tier EMERALD_PLUS] [--minutes N]
 
   --platform  euw1 eun1 tr1 ru me1 na1 br1 la1 la2 kr jp1 oc1 sg2 tw2 vn2 (default euw1)
-  --tier      IRON BRONZE SILVER GOLD PLATINUM EMERALD DIAMOND (default EMERALD)
+  --tier      EMERALD_PLUS IRON BRONZE SILVER GOLD PLATINUM EMERALD DIAMOND
+              (default EMERALD_PLUS: Emerald and everything above it)
   --minutes   stop after this many minutes (default: until Ctrl+C)
 
 It needs your own Riot API key in %LOCALAPPDATA%\\Pinkpoint\\riot-key.txt.";
@@ -43,14 +47,26 @@ const PLATFORMS: [(&str, &str); 15] = [
     ("tw2", "sea"),
     ("vn2", "sea"),
 ];
-/// Master and above are listed differently and are left out.
-const TIERS: [&str; 7] = [
-    "IRON", "BRONZE", "SILVER", "GOLD", "PLATINUM", "EMERALD", "DIAMOND",
+/// Emerald and everything above it, counted together.
+const PLUS: &str = "EMERALD_PLUS";
+const TIERS: [&str; 8] = [
+    PLUS, "IRON", "BRONZE", "SILVER", "GOLD", "PLATINUM", "EMERALD", "DIAMOND",
 ];
 const DIVISIONS: [&str; 4] = ["I", "II", "III", "IV"];
+/// These have no divisions, and Riot lists all their players at once.
+const HIGHEST: [&str; 3] = ["master", "grandmaster", "challenger"];
+/// Players on a page, as Riot does it for the lower tiers.
+const PAGE: usize = 205;
+/// Of so many players, one is asked for ARAM matches instead of ranked ones.
+const ARAM_ONE_IN: usize = 4;
 /// How long the item data of an older patch is used before looking for the right one.
 const ITEMS_AGAIN: Duration = Duration::from_secs(3600);
-const SAVE_EVERY: u64 = 25;
+/// Saving often would only wear the disk: the files are tens of megabytes.
+const SAVE_EVERY: Duration = Duration::from_secs(600);
+/// How often a page is tried again if Riot has a problem. That is more than an hour.
+const PAGE_TRIES: u32 = 60;
+/// The first result comes sooner, so that there is something to see.
+const FIRST_SAVE: u64 = 25;
 const HISTORY_SECONDS: u64 = 14 * 24 * 60 * 60;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -59,6 +75,10 @@ struct Options {
     region: &'static str,
     tier: &'static str,
     minutes: Option<u64>,
+    /// Without a choice of server or tier, an earlier count goes on.
+    chosen: bool,
+    /// Ends together with this program, even if that one crashes.
+    with: Option<u32>,
 }
 
 /// `None` if the usage is to be shown.
@@ -66,12 +86,15 @@ fn options(arguments: &[String]) -> Option<Options> {
     let mut options = Options {
         platform: "euw1",
         region: "europe",
-        tier: "EMERALD",
+        tier: PLUS,
         minutes: None,
+        chosen: false,
+        with: None,
     };
     let mut arguments = arguments.iter();
     while let Some(name) = arguments.next() {
         let value = arguments.next()?;
+        options.chosen |= matches!(name.as_str(), "--platform" | "--tier");
         match name.as_str() {
             "--platform" => {
                 (options.platform, options.region) = PLATFORMS
@@ -84,6 +107,7 @@ fn options(arguments: &[String]) -> Option<Options> {
                     .find(|tier| tier.eq_ignore_ascii_case(value))?;
             }
             "--minutes" => options.minutes = Some(value.parse().ok().filter(|&n| n > 0)?),
+            "--with" => options.with = Some(value.parse().ok()?),
             _ => return None,
         }
     }
@@ -126,7 +150,7 @@ fn save(folder: &Path, count: &mut Count) {
     count.prune();
     let mut saved = write(&work_file(folder), &count.work());
     // An empty count would replace a result that is still of use.
-    if saved.is_ok() && count.matches > 0 {
+    if saved.is_ok() && count.matches() != (0, 0) {
         let updated = since_1970().as_millis() as u64;
         saved = write(&folder.join("statistics.json"), &count.result(updated));
     }
@@ -135,8 +159,26 @@ fn save(folder: &Path, count: &mut Count) {
     }
 }
 
+/// The groups of players of a tier, with their place in Riot's lists.
+fn groups(tier: &str) -> Vec<String> {
+    let divided = |tier: &str| {
+        DIVISIONS
+            .map(|division| format!("/lol/league/v4/entries/RANKED_SOLO_5x5/{tier}/{division}"))
+    };
+    if tier != PLUS {
+        return divided(tier).into();
+    }
+    let highest =
+        HIGHEST.map(|tier| format!("/lol/league/v4/{tier}leagues/by-queue/RANKED_SOLO_5x5"));
+    [divided("EMERALD"), divided("DIAMOND")]
+        .into_iter()
+        .flatten()
+        .chain(highest)
+        .collect()
+}
+
 /// The count so far. A damaged file is kept aside and a new count starts.
-fn load(folder: &Path, options: &Options) -> Result<Count, String> {
+fn load(folder: &Path, options: &mut Options) -> Result<Count, String> {
     let file = work_file(folder);
     let new = || Count::new(options.platform, options.tier);
     let text = match fs::read(&file) {
@@ -152,11 +194,17 @@ fn load(folder: &Path, options: &Options) -> Result<Count, String> {
         fs::rename(&file, &aside)
             .map_err(|error| format!("Could not move {}: {error}", file.display()))?;
         println!(
-            "The earlier count was damaged. It is now {}",
+            "The earlier count is damaged or of an older version. It is now {}",
             aside.display()
         );
         return Ok(new());
     };
+    let platform = PLATFORMS.into_iter().find(|one| one.0 == count.platform);
+    let tier = TIERS.into_iter().find(|&tier| tier == count.tier);
+    if let (false, Some(platform), Some(tier)) = (options.chosen, platform, tier) {
+        (options.platform, options.region) = platform;
+        options.tier = tier;
+    }
     if count.platform != options.platform || count.tier != options.tier {
         return Err(format!(
             "The earlier count is of {} {}. Run with --platform {} --tier {} to go on with it, \
@@ -171,24 +219,32 @@ fn load(folder: &Path, options: &Options) -> Result<Count, String> {
     Ok(count)
 }
 
+/// The items of one patch on both maps, and when to look again if they are of another patch.
+struct PatchItems {
+    rift: Items,
+    abyss: Items,
+    again: Option<Instant>,
+}
+
 struct Run {
     client: Client,
     count: Count,
     folder: PathBuf,
     options: Options,
-    /// Item data, the patch it was fetched for, and when to look again if it was of another patch.
-    items: Option<(String, Items, Option<Instant>)>,
+    items: HashMap<String, PatchItems>,
     started: Instant,
     counted: u64,
+    saved: Instant,
 }
 
 impl Run {
-    /// Fetches the item data of the current patch, once.
-    fn need_items(&mut self) -> Result<bool, Stop> {
-        let patch = self.count.patch().unwrap_or_default();
-        if self.items.as_ref().is_some_and(|(of, _, again)| {
-            *of == patch && again.is_none_or(|at| Instant::now() < at)
-        }) {
+    /// Fetches the item data of a patch, once.
+    fn need_items(&mut self, patch: &str) -> Result<bool, Stop> {
+        if self
+            .items
+            .get(patch)
+            .is_some_and(|items| items.again.is_none_or(|at| Instant::now() < at))
+        {
             return Ok(true);
         }
         let versions = json_answer(self.client.data_dragon("/api/versions.json")?);
@@ -210,99 +266,155 @@ impl Run {
             return Ok(false);
         };
         let path = format!("/cdn/{version}/data/en_US/item.json");
-        let file = json_answer(self.client.data_dragon(&path)?);
-        let Some(items) = file.as_ref().and_then(Items::read) else {
+        let file = json_answer(self.client.data_dragon(&path)?).unwrap_or_default();
+        let maps = [SUMMONERS_RIFT, HOWLING_ABYSS].map(|map| Items::read(&file, map));
+        let [Some(rift), Some(abyss)] = maps else {
             return Ok(false);
         };
         let again = (!version.starts_with(&prefix)).then(|| Instant::now() + ITEMS_AGAIN);
-        self.items = Some((patch, items, again));
+        let items = PatchItems { rift, abyss, again };
+        self.items.insert(patch.to_owned(), items);
         Ok(true)
     }
 
-    fn one_match(&mut self, id: &str) -> Result<(), Stop> {
+    fn save(&mut self) {
+        save(&self.folder, &mut self.count);
+        self.saved = Instant::now();
+    }
+
+    /// `false` if the older matches of the same player are not worth asking for.
+    fn one_match(&mut self, id: &str) -> Result<bool, Stop> {
         let path = format!("/lol/match/v5/matches/{id}");
         let Some(game) = json_answer(self.client.riot(self.options.region, &path)?) else {
-            return Ok(());
+            return Ok(true);
         };
-        if !self.count.wants(id, &game) {
-            return Ok(());
+        match self.count.verdict(id, &game) {
+            Verdict::Count => {}
+            Verdict::Skip => return Ok(true),
+            Verdict::TooOld => return Ok(false),
         }
         let path = format!("{path}/timeline");
         let Some(timeline) = json_answer(self.client.riot(self.options.region, &path)?) else {
-            return Ok(());
+            return Ok(true);
         };
-        if !self.need_items()? {
+        let patch = Count::patch_of(&game).unwrap_or_default();
+        if !self.need_items(&patch)? {
             println!("Could not get the item data from Data Dragon. Trying again in a minute.");
-            return self.client.pause(60_000);
+            self.client.pause(60_000)?;
+            return Ok(true);
         }
-        let Some((_, items, _)) = &self.items else {
-            return Ok(());
+        let Some(items) = self.items.get(&patch) else {
+            return Ok(true);
+        };
+        let items = if game["info"]["queueId"] == ARAM {
+            &items.abyss
+        } else {
+            &items.rift
         };
         if !self.count.add(id, &game, &timeline, items) {
-            return Ok(());
+            return Ok(true);
         }
         self.counted += 1;
-        if self.counted.is_multiple_of(SAVE_EVERY) {
-            save(&self.folder, &mut self.count);
+        if self.counted == FIRST_SAVE || self.saved.elapsed() >= SAVE_EVERY {
+            self.save();
             let hours = self.started.elapsed().as_secs_f64() / 3600.0;
+            let (ranked, aram) = self.count.matches();
             println!(
-                "{} matches of patch {}, {:.0} matches per hour",
-                self.count.matches,
-                self.count.patch().unwrap_or_default(),
+                "{ranked} ranked and {aram} ARAM matches of patch {}, {:.0} matches per hour",
+                self.count.patches().join(" and "),
                 self.counted as f64 / hours
             );
         }
-        Ok(())
+        Ok(true)
+    }
+
+    /// The players on the current page of a group. `None` if Riot did not answer.
+    fn players(&mut self, group: &str) -> Result<Option<Vec<String>>, Stop> {
+        let page = self.count.place.0;
+        let paged = group.contains("/entries/");
+        let path = if paged {
+            format!("{group}?page={page}")
+        } else {
+            group.to_owned()
+        };
+        let answer = json_answer(self.client.riot(self.options.platform, &path)?);
+        let entries = answer.as_ref().and_then(|answer| {
+            if paged {
+                answer.as_array()
+            } else {
+                answer["entries"].as_array()
+            }
+        });
+        let skip = if paged { 0 } else { (page as usize - 1) * PAGE };
+        Ok(entries.map(|entries| {
+            entries
+                .iter()
+                .skip(skip)
+                .take(PAGE)
+                .filter_map(|entry| entry["puuid"].as_str())
+                .filter(|puuid| plain(puuid))
+                .map(str::to_owned)
+                .collect()
+        }))
     }
 
     /// Goes through the players of the tier, page by page, until told to stop.
     fn collect(&mut self) -> Result<(), Stop> {
+        let groups = groups(self.options.tier);
         let mut empty = 0;
         let mut counted_before = self.counted;
+        let mut failed = 0;
+        let rest = self.client.quiet.rest();
+        if !rest.is_zero() {
+            self.client.quiet.tell("resting");
+            self.client.pause(rest.as_millis() as u64)?;
+        }
         loop {
-            self.client.check_time()?;
-            let (page, division) = self.count.place;
-            let path = format!(
-                "/lol/league/v4/entries/RANKED_SOLO_5x5/{}/{}?page={page}",
-                self.options.tier,
-                DIVISIONS[division as usize % 4]
-            );
-            let answer = json_answer(self.client.riot(self.options.platform, &path)?);
-            let entries = answer.as_ref().and_then(Value::as_array);
-            if entries.is_some_and(Vec::is_empty) {
+            self.client.ready()?;
+            let (page, group) = self.count.place;
+            let group = (group as usize).min(groups.len() - 1);
+            let players = self.players(&groups[group])?;
+            // Going on without an answer would skip these players for weeks.
+            if players.is_none() && (self.client.offline || failed < PAGE_TRIES) {
+                failed += u32::from(!self.client.offline);
+                self.client.pause(60_000)?;
+                continue;
+            }
+            failed = 0;
+            let players = players.unwrap_or_default();
+            if players.is_empty() {
                 empty += 1;
             }
-            for puuid in entries
-                .into_iter()
-                .flatten()
-                .filter_map(|entry| entry["puuid"].as_str())
-                .filter(|puuid| plain(puuid))
-            {
+            for (index, puuid) in players.iter().enumerate() {
+                let aram = index % ARAM_ONE_IN == ARAM_ONE_IN - 1;
+                let queue = if aram { ARAM } else { RANKED_SOLO };
                 let from = since_1970().as_secs().saturating_sub(HISTORY_SECONDS);
                 let path = format!(
-                    "/lol/match/v5/matches/by-puuid/{puuid}/ids?queue=420&count=20&startTime={from}"
+                    "/lol/match/v5/matches/by-puuid/{puuid}/ids?queue={queue}&count=20&startTime={from}"
                 );
+                // The newest match comes first.
                 let ids = json_answer(self.client.riot(self.options.region, &path)?);
                 for id in ids.as_ref().and_then(Value::as_array).into_iter().flatten() {
-                    match id.as_str() {
-                        Some(id) if plain(id) && !self.count.seen(id) => self.one_match(id)?,
-                        _ => {}
+                    let Some(id) = id.as_str().filter(|id| plain(id)) else {
+                        continue;
+                    };
+                    if !self.count.seen(id) && !self.one_match(id)? {
+                        break;
                     }
                 }
             }
             // The place is only kept when it is saved.
-            let next = if division < 3 {
-                (page, division + 1)
-            } else {
+            let last = group + 1 == groups.len();
+            self.count.place = if last {
                 (page + 1, 0)
+            } else {
+                (page, group as u32 + 1)
             };
-            self.count.place = next;
-            save(&self.folder, &mut self.count);
-            if division < 3 {
+            if !last {
                 continue;
             }
-            // All four divisions were empty, so the last page has been passed.
-            if empty >= 4 {
+            // All groups were empty, so the last page has been passed.
+            if empty == groups.len() {
                 self.count.place = (1, 0);
                 if self.counted == counted_before {
                     println!("No new matches. Looking again in a few minutes.");
@@ -315,65 +427,64 @@ impl Run {
     }
 }
 
-fn run(options: Options) -> Result<(), String> {
+fn run(mut options: Options) -> Result<(), String> {
     let local = std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA is not set.")?;
     let folder = PathBuf::from(local).join("Pinkpoint");
     let key_file = folder.join("riot-key.txt");
+    fs::create_dir_all(&folder)
+        .map_err(|error| format!("Could not make {}: {error}", folder.display()))?;
+    // Looked at before reading, so a key that is saved in between counts as a newer one.
+    let saved = fs::metadata(&key_file).and_then(|file| file.modified());
+    let saved = saved.map_or(0, quiet::milliseconds);
+    let quiet = Quiet::new(folder.join("statistics-status.json"), saved, options.with)
+        .ok_or("Another copy is counting already.")?;
     let key = fs::read_to_string(&key_file).unwrap_or_default();
     let key = key.trim_start_matches('\u{feff}').trim();
     if !plain(key) {
+        quiet.tell("refused");
         return Err(format!(
             "No usable Riot API key found. Get your own key at https://developer.riotgames.com \
              and save only the key in {}",
             key_file.display()
         ));
     }
-    fs::create_dir_all(&folder)
-        .map_err(|error| format!("Could not make {}: {error}", folder.display()))?;
-    let count = load(&folder, &options)?;
+    let count = load(&folder, &mut options).inspect_err(|_| quiet.tell("failed"))?;
     let started = Instant::now();
     let deadline = options
         .minutes
         .and_then(|minutes| started.checked_add(Duration::from_secs(minutes.saturating_mul(60))));
-    let client =
-        Client::new(key.to_owned(), deadline).ok_or("Windows could not start a web connection.")?;
+    let client = Client::new(key.to_owned(), deadline, quiet)
+        .ok_or("Windows could not start a web connection.")?;
     println!(
-        "Counting ranked solo games of {} {}. Press Ctrl+C to stop.",
+        "Counting ranked and ARAM games of players in {} {}. Press Ctrl+C to stop.",
         options.platform, options.tier
     );
-    if count.matches > 0 {
-        println!(
-            "Going on with {} matches of patch {}.",
-            count.matches,
-            count.patch().unwrap_or_default()
-        );
-    }
     let mut run = Run {
         client,
         count,
         folder,
         options,
-        items: None,
+        items: HashMap::new(),
         started,
         counted: 0,
+        saved: started,
     };
     let stopped = run.collect();
-    save(&run.folder, &mut run.count);
-    match stopped {
-        Err(Stop::Refused) => Err(format!(
+    run.save();
+    let refused = stopped == Err(Stop::Refused);
+    run.client
+        .quiet
+        .tell(if refused { "refused" } else { "stopped" });
+    if refused {
+        return Err(format!(
             "Riot refuses the key, or it has expired. A development key lasts 24 hours. Put a \
              new key in {}",
             key_file.display()
-        )),
-        _ => {
-            println!(
-                "Stopped with {} matches of patch {}.",
-                run.count.matches,
-                run.count.patch().unwrap_or_else(|| "none".into())
-            );
-            Ok(())
-        }
+        ));
     }
+    let (ranked, aram) = run.count.matches();
+    println!("Stopped with {ranked} ranked and {aram} ARAM matches.");
+    Ok(())
 }
 
 fn main() -> ExitCode {
@@ -413,7 +524,7 @@ mod tests {
         let usual = parse("").unwrap();
         assert_eq!(
             (usual.platform, usual.region, usual.tier, usual.minutes),
-            ("euw1", "europe", "EMERALD", None)
+            ("euw1", "europe", PLUS, None)
         );
         let other = parse("--platform OC1 --tier diamond --minutes 90").unwrap();
         assert_eq!(
@@ -437,22 +548,32 @@ mod tests {
     }
 
     #[test]
+    fn lists_the_players_of_a_tier() {
+        assert_eq!(groups("GOLD").len(), 4);
+        let plus = groups(PLUS);
+        assert_eq!(plus.len(), 11);
+        assert!(plus[4].ends_with("/DIAMOND/I") && plus[8].contains("/masterleagues/"));
+    }
+
+    #[test]
     fn saves_and_goes_on() {
         let folder = std::env::temp_dir().join(format!("pinkpoint-stats-{}", std::process::id()));
         let _ = fs::remove_dir_all(&folder);
         fs::create_dir_all(&folder).unwrap();
-        let options = parse("").unwrap();
-        let mut count = load(&folder, &options).unwrap();
+        let mut options = parse("").unwrap();
+        let mut count = load(&folder, &mut options).unwrap();
         save(&folder, &mut count);
         assert!(!folder.join("statistics.json").exists());
 
-        let items = Items::read(&items::tests::made_up()).unwrap();
+        let items = Items::read(&items::tests::made_up(), SUMMONERS_RIFT).unwrap();
         let game = count::tests::game("16.24.1");
         assert!(count.add("EUW1_1", &game, &count::tests::timeline(), &items));
         save(&folder, &mut count);
         save(&folder, &mut count);
-        assert_eq!(load(&folder, &options).unwrap().matches, 1);
-        assert!(load(&folder, &parse("--tier GOLD").unwrap()).is_err());
+        assert_eq!(load(&folder, &mut options).unwrap().matches(), (1, 0));
+        // A choice that differs is refused. No choice goes on with the earlier one.
+        assert!(load(&folder, &mut parse("--tier GOLD").unwrap()).is_err());
+        assert!(load(&folder, &mut parse("--platform na1").unwrap()).is_err());
         let result = fs::read(folder.join("statistics.json")).unwrap();
         let result: Value = serde_json::from_slice(&result).unwrap();
         assert_eq!(result["matches"], 1);
@@ -462,8 +583,13 @@ mod tests {
         }
 
         fs::write(work_file(&folder), "{\"format\":").unwrap();
-        assert_eq!(load(&folder, &options).unwrap().matches, 0);
+        assert_eq!(load(&folder, &mut options).unwrap().matches(), (0, 0));
         assert!(folder.join("statistics-work.damaged").exists());
+
+        save(&folder, &mut Count::new("kr", "GOLD"));
+        let mut options = parse("").unwrap();
+        assert_eq!(load(&folder, &mut options).unwrap().tier, "GOLD");
+        assert_eq!((options.platform, options.region), ("kr", "asia"));
         fs::remove_dir_all(folder).unwrap();
     }
 }

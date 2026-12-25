@@ -2,6 +2,13 @@
 
 The release workflow publishes the part of the version as release notes, and Pinkpoint shows them under **Settings**, **Updates**. So keep each line short and plain.
 
+## 0.5.0
+
+- Tier list, builds and counters also cover ARAM, and builds can be sorted by win rate.
+- One click saves a build from the statistics as an item set, and shows it with its skill order in your game.
+- With your own Riot key and the separate counting program, Pinkpoint counts win rates while it runs, and waits while you play.
+- You can open the win rates of a friend from a file.
+
 ## 0.4.0
 
 - Three new panels in the game: your skill order, your item set and your own notes. Choose them in champion select or on the page of a champion.

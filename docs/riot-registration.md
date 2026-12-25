@@ -30,7 +30,7 @@ There are two products, because Riot wants one registration per project and does
 >
 > After a click on a player in a finished match it shows the rank and recent matches of that player, as far as the client shows them. A button opens the page of the player's champion and lane opponent on Lolalytics in the browser.
 >
-> The download contains no win rates. A separate program in the repository can count them from ranked matches with a user's own personal key, and the app shows that file if it is on the PC. Augments and Arena items are not counted.
+> The download contains no win rates. A separate program in the repository can count them from ranked and ARAM matches with a user's own personal key. If a user puts it beside the app, the app can start and stop it and shows its file. A user can also open the file of a friend. Augments and Arena items are not counted.
 >
 > It changes something in the client only after a click: runes, summoner spells, item sets, a bench swap in ARAM, and the answer to a found match. It never picks, bans or accepts by itself. It does not show names that League hides.
 >
@@ -75,7 +75,7 @@ Pinkpoint does none of these four today.
 
 **Description**
 
-> A private program that counts win rates of champions, runes, items and matchups from ranked matches, for the developer and a few friends. It uses the ranked lists and match data of the Riot API within the limits of a personal key. It stores only totals and no player data. The result is not published. Its source code is public, and anybody else who runs it needs their own key. The Pinkpoint app contains no win rates and no key, and only shows the file that this program made on the same PC.
+> A private program that counts win rates of champions, runes, items and matchups from ranked and ARAM matches, for the developer and a few friends. It uses the ranked lists and match data of the Riot API within the limits of a personal key. It stores only totals and no player data. The result is not published. Its source code is public, and anybody else who runs it needs their own key. The Pinkpoint app contains no win rates and no key, and only starts this program, if a user added it, and shows the file that it made. The developer gives that file to a few friends by hand.
 
 ## After sending
 

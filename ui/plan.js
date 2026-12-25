@@ -1,6 +1,9 @@
 // "For this game": the skill order, the item set and the notes that the panels in the game show.
 
-import { app, h, api, picture, championName, champions, select, say, tell } from "./core.js";
+import { app, h, api, picture, championName, champions, select, say, tell, percent, thousands } from "./core.js";
+
+import { statistics, enough, PLACES } from "./tiers.js";
+import { blocksOf } from "./builds.js";
 
 const ORDERS = ["QWE", "QEW", "WQE", "WEQ", "EQW", "EWQ"];
 const UDYR = 77;
@@ -41,11 +44,42 @@ async function save() {
 }
 
 /** A place for the editor of a champion. `enemies` are offered first in the list of opponents. */
-export function planFor(champion, enemies = []) {
+export function planFor(champion, enemies = [], role = null) {
   if (editor?.champion !== champion) editor = make(champion);
   else editor.again();
   editor.offer(enemies);
+  editor.advise(role);
   return h("div", { "data-plan": true });
+}
+
+/** Saves the items as a set in League, and keeps them and the skill order for the game. */
+export async function useBuild(champion, place, all) {
+  // A second click would save a second set before the first one is known.
+  if (building) return;
+  building = true;
+  try { await build(champion, place, all); } finally { building = false; }
+}
+
+let building = false;
+
+async function build(champion, place, all) {
+  tell("Saving in League…", true);
+  const title = `${championName(champion)} ${PLACES[place]}`;
+  const have = await api("itemsets");
+  // The same set is used again, so they do not pile up.
+  const old = have?.find((one) => one.ours && one.title === title && one.champions.includes(champion));
+  const answer = have && await api("itemsets", { uid: old?.uid, title, champion, blocks: blocksOf(all).filter((one) => one.items.length) });
+  const set = answer?.sets.find((one) => one.ours && one.title === title && one.champions.includes(champion));
+  if (answer?.lost) return tell("League changed your own sets, and putting them back failed. Check them in League");
+  if (!set || !answer.saved) return tell(have ? "League did not confirm this. Look at your item sets in League, and try again" : "Open League first. The item set is saved there");
+  sets = answer.sets;
+  const skills = all.skills?.[0];
+  const max = ORDERS.includes(skills?.max) && champion !== UDYR ? skills.max : null;
+  // Some start with the same skill twice. The order of finishing them is the best guess then.
+  const order = max && { start: ORDERS.includes(skills.start) ? skills.start : max, max };
+  const plan = await send(champion, { ...order, set: { uid: set.uid, title: set.title, blocks: set.blocks } });
+  if (plan && editor?.champion === champion) editor.saved(plan, true);
+  tell(plan ? "Saved. You see it in your next game on this champion" : "The item set is in League, but was not saved for the panels. Try again");
 }
 
 /** Shows `fresh` as the page. The editor moves along without losing the focus or half a character. */
@@ -132,6 +166,20 @@ function make(champion) {
     }
   };
 
+  /** The most played build from the statistics, for the role of this game. */
+  const advice = h("div");
+  let advised = null;
+  const advise = (role) => {
+    const places = statistics()?.champions?.[champion] || {};
+    const place = role && places[role] ? role : Object.keys(places).filter((one) => one !== "ARAM").sort((a, b) => places[b].games - places[a].games)[0];
+    const all = places[place];
+    const usable = all && enough(all.games) && all.core?.length > 0;
+    const now = usable ? `${place} ${statistics().version}` : "";
+    if (now === advised) return;
+    advised = now;
+    advice.replaceChildren(...(usable ? [h("div", { className: "row" }, h("button", { id: "plan-most", className: "button", onclick: () => useBuild(champion, place, all) }, `Use the most played build (${PLACES[place]})`), h("p", { className: "quiet small" }, `${percent(all.wins, all.games)} wins in ${thousands(all.games)} games. Saves an item set in League.`))] : []));
+  };
+
   const top = h("div", { className: "plan-parts" });
   const draw = () => {
     const kept = document.activeElement?.id;
@@ -153,7 +201,7 @@ function make(champion) {
     shown = true;
     box.value = noteNow();
     drawAgainst();
-    place.replaceChildren(h("h2", null, "For this game"), h("p", { className: "quiet small" }, `The small panels show this each time you play ${championName(champion)}. It saves by itself.`), top,
+    place.replaceChildren(h("h2", null, "For this game"), h("p", { className: "quiet small" }, `The small panels show this each time you play ${championName(champion)}. It saves by itself.`), advice, top,
       h("div", { className: "stack" }, h("h3", null, "Notes"), against, box));
   };
   load();
@@ -161,9 +209,12 @@ function make(champion) {
   return {
     champion,
     place,
-    saved: (answer) => {
+    advise,
+    saved: (answer, changed) => {
       plan = answer;
+      if (!shown) return;
       mark();
+      if (changed) draw();
     },
     /** League can be opened later than this page. */
     again: () => { if (plan && !sets && app.me?.state === "on") load(); },

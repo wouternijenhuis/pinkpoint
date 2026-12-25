@@ -1,8 +1,8 @@
 use super::*;
-use crate::items::tests::made_up;
+use crate::items::{SUMMONERS_RIFT, tests::made_up};
 
 fn items() -> Items {
-    Items::read(&made_up()).unwrap()
+    Items::read(&made_up(), SUMMONERS_RIFT).unwrap()
 }
 
 /// Ten made-up players: champions 11 to 15 on the winning side, 21 to 25 on the other.
@@ -175,8 +175,8 @@ fn skips_matches_that_do_not_count() {
         assert!(!count.add(&id, one, &timeline(), &items()));
         assert!(count.seen(&id));
     }
-    assert_eq!(count.matches, 0);
-    assert_eq!(count.patch(), None);
+    assert_eq!(count.matches(), (0, 0));
+    assert!(count.patches().is_empty());
 }
 
 #[test]
@@ -190,32 +190,76 @@ fn a_match_without_a_timeline_is_tried_again() {
 fn a_seen_match_is_not_counted_twice() {
     let mut count = counted();
     assert!(!count.add("EUW1_1", &game("16.24.1.1"), &timeline(), &items()));
-    assert_eq!(count.matches, 1);
+    assert_eq!(count.matches(), (1, 0));
 }
 
 #[test]
-fn a_newer_patch_starts_again_and_an_older_one_is_skipped() {
+fn the_last_two_patches_count_together() {
     let mut count = counted();
     count.place = (4, 2);
+    let add = |count: &mut Count, id: &str, version: &str| {
+        count.add(id, &game(version), &timeline(), &items())
+    };
     // 16.9 is older than 16.24, although it sorts after it as text.
-    assert!(!count.add("EUW1_2", &game("16.9.1"), &timeline(), &items()));
+    assert!(add(&mut count, "EUW1_2", "16.9.1"));
+    assert_eq!(count.patches(), ["16.24", "16.9"]);
+    assert_eq!(count.result(0)["matches"], 2);
+    assert_eq!(count.result(0)["champions"]["11"]["TOP"]["games"], 2);
     assert_eq!(
-        (count.matches, count.patch().unwrap().as_str()),
-        (1, "16.24")
+        count.result(0)["champions"]["11"]["TOP"]["core"][0]["games"],
+        2
     );
-    assert!(count.add("EUW1_3", &game("17.1.1"), &timeline(), &items()));
-    assert_eq!(
-        (count.matches, count.patch().unwrap().as_str()),
-        (1, "17.1")
-    );
-    assert!(!count.seen("EUW1_1") && count.seen("EUW1_3"));
+    // A new year pushes the oldest one out.
+    assert!(add(&mut count, "EUW1_3", "17.1.1"));
+    assert_eq!(count.patches(), ["17.1", "16.24"]);
+    assert!(!count.seen("EUW1_2") && count.seen("EUW1_1") && count.seen("EUW1_3"));
+    assert_eq!(count.verdict("EUW1_4", &game("16.9.1")), Verdict::TooOld);
     assert_eq!(count.place, (4, 2));
+    // With enough matches the newest one stands alone, and older matches are left out.
+    count.patches[0].ranked.matches = ENOUGH;
+    assert_eq!(count.patches(), ["17.1"]);
+    assert_eq!(count.result(0)["champions"]["11"]["TOP"]["games"], 1);
+    assert_eq!(count.verdict("EUW1_5", &game("16.24.1")), Verdict::TooOld);
+}
+
+#[test]
+fn a_patch_in_between_takes_the_place_of_an_older_one() {
+    let mut count = Count::new("euw1", "EMERALD_PLUS");
+    for (id, version) in [
+        ("EUW1_1", "16.22.1"),
+        ("EUW1_2", "16.24.1"),
+        ("EUW1_3", "16.23.1"),
+    ] {
+        assert!(count.add(id, &game(version), &timeline(), &items()));
+    }
+    assert_eq!(count.patches(), ["16.24", "16.23"]);
+    assert_eq!(count.verdict("EUW1_4", &game("16.22.1")), Verdict::TooOld);
+}
+
+#[test]
+fn aram_is_counted_apart() {
+    let mut count = counted();
+    let mut aram = game("16.24.1");
+    aram["info"]["queueId"] = json!(ARAM);
+    aram["info"]["teams"] = json!([]);
+    for player in aram["info"]["participants"].as_array_mut().unwrap() {
+        player["teamPosition"] = json!("");
+    }
+    assert!(count.add("EUW1_2", &aram, &timeline(), &items()));
+    let result = count.result(0);
+    assert_eq!((count.matches(), &result["matches"]), ((1, 1), &json!(1)));
+    assert_eq!(result["aram"]["matches"], 1);
+    let one = &result["aram"]["champions"]["11"]["ANY"];
+    assert_eq!((&one["games"], &one["versus"]), (&json!(1), &json!([])));
+    assert_eq!(one["core"][0]["ids"], json!([6672, 3031, 3094]));
+    assert_eq!(result["champions"]["11"]["TOP"]["games"], 1);
 }
 
 #[test]
 fn keeps_only_the_most_played_combinations() {
     let mut count = counted();
-    let role = count
+    let role = count.patches[0]
+        .ranked
         .champions
         .get_mut("11")
         .unwrap()
@@ -229,13 +273,13 @@ fn keeps_only_the_most_played_combinations() {
         }
     }
     count.prune();
-    let kinds = &count.champions["11"]["TOP"].kinds;
+    let kinds = &count.patches[0].ranked.champions["11"]["TOP"].kinds;
     assert_eq!(kinds["core"].len(), KEPT);
     assert!(kinds["core"].contains_key("499") && !kinds["core"].contains_key("299"));
     assert_eq!(kinds["versus"].len(), 500);
     let result = count.result(0);
     let top = &result["champions"]["11"]["TOP"];
-    assert_eq!(top["core"].as_array().unwrap().len(), 5);
+    assert_eq!(top["core"].as_array().unwrap().len(), 8);
     assert_eq!(top["core"][0]["games"], 499);
     assert_eq!(top["versus"].as_array().unwrap().len(), 500);
 }
@@ -250,7 +294,7 @@ fn goes_on_from_the_work_file() {
     assert_eq!(read.work(), count.work());
     assert!(read.seen("EUW1_1"));
     assert!(Count::from_work(json!({})).is_none());
-    assert!(Count::from_work(json!({"format": 1})).is_none());
+    assert!(Count::from_work(json!({"format": 2})).is_none());
 }
 
 #[test]

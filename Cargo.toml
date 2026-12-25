@@ -1,6 +1,6 @@
 [package]
 name = "pinkpoint"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 license = "MIT"
 description = "Tiny Windows app that makes your mouse cursor big and pink (or yellow, or blue)"

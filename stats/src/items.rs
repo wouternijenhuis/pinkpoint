@@ -1,9 +1,10 @@
-//! What Data Dragon's `item.json` says about the items on Summoner's Rift.
+//! What Data Dragon's `item.json` says about the items on a map.
 
 use serde_json::Value;
 use std::collections::HashSet;
 
-const SUMMONERS_RIFT: &str = "11";
+pub const SUMMONERS_RIFT: &str = "11";
+pub const HOWLING_ABYSS: &str = "12";
 const BASIC_BOOTS: i64 = 1001;
 const FINISHED_GOLD: i64 = 2000;
 
@@ -23,7 +24,7 @@ fn tagged(item: &Value, tag: &str) -> bool {
 
 impl Items {
     /// `None` if this is not item data.
-    pub fn read(file: &Value) -> Option<Self> {
+    pub fn read(file: &Value, map: &str) -> Option<Self> {
         let all = file["data"].as_object()?;
         let purchasable = |id: &Value| {
             let id = id.as_str().unwrap_or_default();
@@ -37,10 +38,7 @@ impl Items {
                 items.trinkets.insert(id);
                 continue;
             }
-            if item["maps"][SUMMONERS_RIFT] != true
-                || item["consumed"] == true
-                || tagged(item, "Consumable")
-            {
+            if item["maps"][map] != true || item["consumed"] == true || tagged(item, "Consumable") {
                 continue;
             }
             if tagged(item, "Boots") {
@@ -94,14 +92,16 @@ pub mod tests {
 
     #[test]
     fn sorts_items_into_kinds() {
-        let items = Items::read(&made_up()).unwrap();
+        let items = Items::read(&made_up(), SUMMONERS_RIFT).unwrap();
         assert_eq!(
             items.finished,
             HashSet::from([3004, 3031, 3036, 3042, 3072, 3094, 6672, 6673])
         );
         assert_eq!(items.boots, HashSet::from([3006, 3047]));
         assert_eq!(items.trinkets, HashSet::from([3340]));
-        assert!(Items::read(&json!({"data": {}})).is_none());
-        assert!(Items::read(&json!([])).is_none());
+        assert!(Items::read(&json!({"data": {}}), SUMMONERS_RIFT).is_none());
+        assert!(Items::read(&json!([]), SUMMONERS_RIFT).is_none());
+        let abyss = Items::read(&made_up(), HOWLING_ABYSS).unwrap();
+        assert!(abyss.finished.contains(&223031));
     }
 }

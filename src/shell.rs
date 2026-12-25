@@ -1,7 +1,7 @@
 //! Small helpers around Windows: text, processes, start-up entry and the settings file.
 
 use pinkpoint::config::Config;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{env, fs};
@@ -73,6 +73,22 @@ pub fn open_url(url: &str) {
             w!("open"),
             wide(url).as_ptr(),
             null(),
+            null(),
+            SW_SHOWNORMAL,
+        )
+    };
+}
+
+/// Shows a file in its folder.
+pub fn show_file(file: &Path) {
+    let choice = wide(&format!("/select,\"{}\"", file.display()));
+    // SAFETY: both texts end with a zero and outlive the call.
+    unsafe {
+        ShellExecuteW(
+            null_mut(),
+            null(),
+            w!("explorer.exe"),
+            choice.as_ptr(),
             null(),
             SW_SHOWNORMAL,
         )

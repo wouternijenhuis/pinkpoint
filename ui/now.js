@@ -97,7 +97,9 @@ function draft(live) {
   const own = board.mine.find((one) => one.me);
   const champion = live.id;
   const role = ROLES[own?.role] ? own.role : null;
-  const setups = pagesFor(live, role);
+  // A bench means ARAM, where nobody has a role.
+  const place = role || (board.has_bench ? "ARAM" : null);
+  const setups = pagesFor(live, place);
   if (chosen >= setups.length) chosen = 0;
   const time = h("p", { className: "huge", role: "timer" });
   const tick = () => { time.textContent = deadline ? Math.max(0, Math.ceil((deadline - Date.now()) / 1000)) : "–"; };
@@ -119,7 +121,7 @@ function draft(live) {
             h("span", { className: "row tight" }, h("span", { className: "quiet small" }, page.from), page.spells.map((id) => picture("spell", id, "spell", true)))),
           h("div", { className: "items brief", "aria-hidden": "true" }, page.runes.map((rune, index) => picture("rune", rune, index ? "rune" : "rune key"))),
           runeList(page.primary, page.secondary, page.runes)))) : h("p", { className: "quiet" }, "Riot recommends no runes here. Make your own under Runes & items."),
-        planFor(champion, board.theirs.map((one) => one.champion).filter((id) => id > 0))] : ideas(role)),
+        planFor(champion, board.theirs.map((one) => one.champion).filter((id) => id > 0), place)] : ideas(role)),
       h("div", { className: "stack" }, h("h2", null, "Enemy team"), h("ul", { className: "seats" }, board.theirs.map((one) => seat(one, false))), damage(board.theirs, "Their damage"), champion > 0 && matchups(board.theirs, champion, role))),
     h("div", { className: "act" }, h("p", { className: "grow quiet", role: "status" }, live.note || "Changes your League client only when you press the button."),
       live.link && h("button", { id: "lolalytics", className: "button large", onclick: () => api("lolalytics", {}) }, "Open Lolalytics"),
@@ -225,7 +227,7 @@ function game(live) {
   const own = (label, look, read, show) => h("div", null, h("dt", null, label), text("dd", look, read, show));
   const wait = (now, index) => Math.ceil((now.objectives[index]?.at ?? 0) - now.time);
   const skills = h("section", { className: "shade stack" }, h("h2", null, "Your skills"), h("ul", { className: "levels" }, ["Q", "W", "E", "R"].map((key, index) => h("li", null, picture("ability", champion * 10 + index + 1, ""), h("span", null, key), text("b", "", (now) => now.skills[key])))),
-    advice(champion, me(live.game).role), live.link && h("button", { id: "lolalytics", className: "button solid", onclick: () => api("lolalytics", {}) }, "Open matchup on Lolalytics"));
+    advice(champion, live.game.mode === "ARAM" ? "ARAM" : me(live.game).role), live.link && h("button", { id: "lolalytics", className: "button solid", onclick: () => api("lolalytics", {}) }, "Open matchup on Lolalytics"));
 
   const page = h("div", { className: "live" }, h("div", { className: "film", "aria-hidden": "true" }, art(champion)),
     h("section", { className: "stage", "aria-label": "Your numbers" }, h("div", { className: "pace" },
