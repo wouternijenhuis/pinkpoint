@@ -7,7 +7,7 @@ use crate::updater::{self, Updater};
 use crate::{counter, shell, tray};
 use pinkpoint::art::Colour;
 use pinkpoint::config::{Hotkey, Panel, SIZES, SOLIDS, Shape, usable_key};
-use pinkpoint::league::RunePage;
+use pinkpoint::league::{self, RunePage};
 use pinkpoint::plans::Plans;
 use pinkpoint::{itemsets, profile, statistics};
 use serde_json::{Value, json};
@@ -22,7 +22,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 /// Everything that the page itself consists of.
-const FILES: [(&str, &str, &str); 14] = [
+const FILES: [(&str, &str, &str); 15] = [
     ("", HTML, include_str!("../ui/index.html")),
     ("app.css", CSS, include_str!("../ui/app.css")),
     ("app.js", JS, include_str!("../ui/app.js")),
@@ -30,6 +30,7 @@ const FILES: [(&str, &str, &str); 14] = [
     ("chart.js", JS, include_str!("../ui/chart.js")),
     ("home.js", JS, include_str!("../ui/home.js")),
     ("now.js", JS, include_str!("../ui/now.js")),
+    ("scout.js", JS, include_str!("../ui/scout.js")),
     ("matches.js", JS, include_str!("../ui/matches.js")),
     ("match.js", JS, include_str!("../ui/match.js")),
     ("champions.js", JS, include_str!("../ui/champions.js")),
@@ -169,7 +170,7 @@ impl Api {
                 "back" => self.command(tray::ID_PANELS_BACK),
                 _ => None,
             },
-            ("POST", ["api", "lolalytics"]) => self.command(tray::ID_LOLALYTICS),
+            ("POST", ["api", "lolalytics"]) => self.open_lolalytics(&body()?),
             ("GET", ["api", "settings"]) => Some(self.settings()),
             ("POST", ["api", "update"]) => {
                 match body()?["action"].as_str()? {
@@ -288,6 +289,23 @@ impl Api {
         let champion = wanted["champion"].as_u64()?;
         let path = format!("/lol-champ-select/v1/session/bench/swap/{champion}");
         self.lcu().request("POST", &path, "").map(|_| json!({}))
+    }
+
+    /// The page of a matchup, or else that of the champion that is played now.
+    fn open_lolalytics(&self, wanted: &Value) -> Option<Value> {
+        if wanted["enemy"].is_null() {
+            return self.command(tray::ID_LOLALYTICS);
+        }
+        let catalog = self.assets().catalog()?;
+        let alias = |key: &str| {
+            let id = wanted[key].as_u64()?.to_string();
+            catalog["champion"][id]["alias"].as_str()
+        };
+        shell::open_url(&league::lolalytics_url(
+            alias("champion")?,
+            Some(alias("enemy")?),
+        ));
+        Some(json!({}))
     }
 
     fn item_sets(&self) -> Option<Value> {

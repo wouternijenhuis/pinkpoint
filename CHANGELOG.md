@@ -2,6 +2,12 @@
 
 The release workflow publishes the part of the version as release notes, and Pinkpoint shows them under **Settings**, **Updates**. So keep each line short and plain.
 
+## 0.6.0
+
+- Champion select gives several pick and ban ideas, each with its reason, from your own results.
+- It guesses which role each enemy plays and who you meet in lane. You can correct it.
+- While the game loads you see your results in the matchup, your plan and your notes.
+
 ## 0.5.0
 
 - Tier list, builds and counters also cover ARAM, and builds can be sorted by win rate.

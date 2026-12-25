@@ -54,14 +54,16 @@ Off by default. Click the pink icon and choose **Turn on League companion**. It 
 
 - **Now** follows you. At home it shows your rank, tonight's matches, your LP over time and your champions. In a lobby it shows the group, with large buttons for the ready check. After that come champion select, the running game and the match that just ended.
 - **Champion select:** both teams, bans and the timer, with the rune pages that Riot recommends. One button saves runes and summoner spells in League. Pinkpoint names its page, for example "Malphite - Arcane Comet", and replaces only that page the next time. It leaves your other pages alone, and its own page too once you rename it.
+- **Pick and ban ideas:** also in champion select, in modes with roles. Several champions, each with its reason: your own results in that role, the matchup, your team's damage and, with [your own statistics](#your-own-statistics), everybody's win rates. Pinkpoint also guesses which role each enemy plays, to find your lane opponent. You can correct it.
+- **While the game loads:** your results in the matchup, your plan and your notes for it.
 - **In game:** your CS per minute beside your own average, KDA, gold, vision, skills and the scoreboard. [Small panels](#panels-in-the-game) show the rest on top of the game.
 - **Matches:** gold, experience, CS, kills and objectives on one timeline with a map, all ten players, their damage and their runes. Click a player to see their recent matches, as far as League shows them.
 - **Champions:** your results over time, lane opponents, items, runes and all abilities.
 - **Runes & items:** make a rune page or an item set and save it in League. Pinkpoint changes only the sets that it made.
 - **Tier list, builds and counters:** only after you collect your own statistics, see below.
-- **Lolalytics:** while you have a champion, a button opens its page in your browser, with your lane opponent once the game has started.
+- **Lolalytics:** while you have a champion, a button opens its page in your browser, with your lane opponent as soon as that is clear.
 
-Pinkpoint changes something in League only when you click. It never accepts a match, picks a champion or shows names that League hides.
+Pinkpoint changes something in League only when you click. It never accepts a match, picks or bans a champion, or shows names that League hides. It also does not look up the rank or recent matches of the players in your game, because Riot has not allowed that.
 
 League only gives the last 20 matches. Pinkpoint keeps the ones it has seen in `%LOCALAPPDATA%\Pinkpoint`, so the list grows and you can read it while League is closed. LP per match, your LP over time, and the order of your items and skills exist only for games played while Pinkpoint runs.
 

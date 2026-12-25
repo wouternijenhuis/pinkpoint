@@ -206,6 +206,11 @@ pub fn draft(session: &Value) -> Value {
                     "locked": has("pick", "completed"),
                     "picking": has("pick", "isInProgress"),
                     "banning": has("ban", "isInProgress"),
+                    "can_ban": actions.iter().any(|action| {
+                        action["actorCellId"] == *cell
+                            && action["type"] == "ban"
+                            && action["completed"] != true
+                    }),
                 })
             })
             .collect()
@@ -824,7 +829,8 @@ mod tests {
                 [{"actorCellId": 0, "type": "ban", "completed": true, "championId": 23, "isAllyAction": true},
                  {"actorCellId": 5, "type": "ban", "completed": true, "championId": 24, "isAllyAction": false}],
                 [{"actorCellId": 1, "type": "pick", "completed": true, "championId": 54}],
-                [{"actorCellId": 0, "type": "pick", "isInProgress": true, "championId": 0}]],
+                [{"actorCellId": 0, "type": "pick", "isInProgress": true, "championId": 0},
+                 {"actorCellId": 1, "type": "ban", "completed": false, "championId": 0}]],
             "bans": {"myTeamBans": [], "theirTeamBans": []},
             "timer": {"phase": "BAN_PICK", "adjustedTimeLeftInPhase": 24000, "totalTimeInPhase": 30000}});
         let board = draft(&session);
@@ -832,6 +838,8 @@ mod tests {
         assert_eq!(board["mine"][0]["planned"], 17);
         assert_eq!(board["mine"][1]["me"], true);
         assert_eq!(board["mine"][1]["locked"], true);
+        assert_eq!(board["mine"][0]["can_ban"], false);
+        assert_eq!(board["mine"][1]["can_ban"], true);
         assert_eq!(board["bans"], json!({"mine": [23], "theirs": [24]}));
         assert_eq!(board["left"], 24000);
         assert!(!board.to_string().contains("Hidden"));
