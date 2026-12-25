@@ -46,7 +46,7 @@ export function homeView(tools, lobby) {
   const second = main === solo ? flex : solo;
   const top = scene(favourite(games), "home",
     h("p", { className: "row" }, picture("profile", me.icon, "face middle"), h("span", null, h("b", null, me.name), h("span", { className: "quiet" }, ` #${me.tag} · Level ${me.level}`))),
-    main && h("div", null, h("h1", { className: "huge" }, rankText(main), main.tier && h("span", { className: "big" }, `  ${main.lp} LP`)),
+    main && h("div", null, h("h1", { className: "giant" }, rankText(main), main.tier && h("span", { className: "title" }, `  ${main.lp} LP`)),
       h("p", null, `${main.name} · ${record(main)}`),
       second?.tier && h("p", { className: "quiet" }, `${second.name} · ${rankText(second)} ${second.lp} LP · ${record(second)}`)),
     recent.length > 0 && h("div", { className: "row" },

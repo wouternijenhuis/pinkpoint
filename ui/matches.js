@@ -190,7 +190,7 @@ async function drawDetail(given) {
   if (place.dataset.shown === shows) return;
   const mine = ++asked;
   const back = h("button", { className: "button back", onclick: closeDetail }, "Back to matches");
-  const top = (match) => scene(line.champion, "low", back, h("div", { className: "row" }, picture("champion", line.champion, "face large"),
+  const top = (match) => scene(line.champion, "low", back, h("div", null,
     h("div", null, h("h1", null, championName(line.champion)),
       h("p", null, h("span", { className: `strong ${tone(line.result)}` }, line.result), Number.isInteger(line.lp) && h("b", null, ` ${signed(line.lp)} LP`),
         ` · ${queueName(line.queue)} · ${clock(line.length)} · ${day(line.at)} ${time(line.at)}`))));

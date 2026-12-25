@@ -95,14 +95,39 @@ export function picture(kind, id, look, spoken) {
   });
 }
 
-/** Champion art behind the top of a page. It fades in once it is ready, so nothing jumps. */
+const light = new Map();
+
+/** Splash art is anything from nearly black to nearly white. This evens it out, so text over it stays readable. */
+function evenLight(image, champion) {
+  if (!light.has(champion)) {
+    const canvas = h("canvas", { width: 48, height: 27 });
+    const brush = canvas.getContext("2d", { willReadFrequently: true });
+    brush.drawImage(image, 0, 0, 48, 27);
+    const { data } = brush.getImageData(0, 0, 48, 27);
+    let total = 0;
+    for (let at = 0; at < data.length; at += 4) total += 0.2126 * data[at] + 0.7152 * data[at + 1] + 0.0722 * data[at + 2];
+    const mean = total / (48 * 27 * 255);
+    light.set(champion, Math.max(0.6, Math.min(1.7, 0.21 / Math.max(0.01, mean))).toFixed(2));
+  }
+  image.style.filter = `brightness(${light.get(champion)})`;
+}
+
+/** Splash art of a champion. It fades in the first time only, because champion select is drawn again at every pick. */
+export function art(champion) {
+  if (!(champion > 0)) return null;
+  const image = h("img", { className: "art", src: `/img/splash/${champion}`, alt: "", decoding: "async", onerror: (event) => event.target.remove() });
+  const show = () => { evenLight(image, champion); image.classList.add("loaded"); };
+  if (light.has(champion)) show();
+  else image.addEventListener("load", show);
+  return image;
+}
+
+/** A strip of art that dissolves to the left, where the text stands. */
+export const still = (champion) => h("div", { className: "still", "aria-hidden": "true" }, art(champion));
+
+/** Champion art behind the top of a page. */
 export function scene(champion, look, ...children) {
-  const art = champion > 0 && h("img", {
-    className: "art", src: `/img/splash/${champion}`, alt: "", decoding: "async",
-    onload: (event) => event.target.classList.add("loaded"),
-    onerror: (event) => event.target.remove(),
-  });
-  return h("header", { className: `scene ${look || ""}` }, art, h("div", { className: "shade" }), h("div", { className: "front" }, children));
+  return h("header", { className: `scene ${look || ""}` }, art(champion), h("div", { className: "front" }, h("div", { className: "shade" }, children)));
 }
 
 /* Numbers */

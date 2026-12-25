@@ -1,6 +1,6 @@
 // Runes and item sets: read, change and save in League. Saving only happens after a click.
 
-import { app, main, h, api, picture, name, championName, champions, ROLES, tabs, tabPanel, select, panel, useSetup, tell, empty, thousands } from "./core.js";
+import { app, main, h, api, picture, name, championName, champions, ROLES, tabs, tabPanel, select, scene, useSetup, tell, empty, thousands } from "./core.js";
 
 let part = "runes";
 let champion = 0;
@@ -33,7 +33,8 @@ function render() {
   const kept = document.activeElement?.id;
   const scroll = main.scrollTop;
   const shop = main.querySelector(".shop")?.scrollTop;
-  main.replaceChildren(h("div", { className: "page plain" }, h("h1", null, "Runes & items"),
+  const shown = part === "items" && set ? set.champion : champion;
+  main.replaceChildren(h("div", { className: "page" }, scene(shown, "low", h("h1", null, "Runes & items"), shown > 0 && h("p", { className: "big" }, championName(shown))),
     tabs("builds", [["runes", "Runes"], ["items", "Item sets"]], part, (value) => { part = value; draw(); }), tabPanel("builds", part, part === "runes" ? runes() : items())));
   main.scrollTop = scroll;
   if (shop) main.querySelector(".shop")?.scrollTo(0, shop);
@@ -77,25 +78,28 @@ function pickSecond(rune) {
 function runes() {
   const change = () => { page = null; render(); findRunes(); };
   const top = h("div", { className: "row" }, pickChampion(champion, (value) => { champion = value; change(); }), select("lane", "Role", [...Object.entries(ROLES), ["ARAM", "ARAM"]], role, (value) => { role = value; change(); }),
-    pages.map((one, index) => h("button", { id: `page-${index}`, className: "button", onclick: () => use(one) }, one.title)));
+    pages.length > 0 && h("p", { className: "quiet" }, "Riot's advice. Start from one of these, or choose your own runes."));
+  const cards = pages.length > 0 && h("div", { className: "cards" }, pages.map((one, index) => h("button", { id: `page-${index}`, className: "card", "aria-pressed": String(page && String(page.runes) === String(one.runes)), onclick: () => use(one) },
+    picture("rune", one.runes[0], "keystone"), h("span", { className: "stack" }, h("span", { className: "big" }, name("rune", one.runes[0])), h("span", { className: "quiet" }, `${name("style", one.primary)} and ${name("style", one.secondary)}`),
+      h("span", { className: "items" }, one.runes.slice(1, 6).map((rune) => picture("rune", rune, "rune")))))));
   if (!page) return h("div", { className: "stack" }, top, h("p", { className: "quiet" }, champion ? "Loading…" : "Choose a champion to start from Riot's advice."));
   const all = app.catalog.trees || [];
   const first = tree(page.primary);
   const second = tree(page.secondary);
-  const button = (rune, on, click, key) => h("button", { id: `${key}-${rune}`, "aria-pressed": String(on), "aria-label": name("rune", rune), onfocus: () => tellRune(rune), onmouseenter: () => tellRune(rune), onclick: () => { click(); render(); } }, picture("rune", rune, "rune"));
-  const styles = (current, other, set, key) => h("div", { className: "slot" }, all.filter((one) => one.id !== other).map((one) => h("button", { id: `${key}-${one.id}`, "aria-pressed": String(one.id === current), "aria-label": name("style", one.id), title: name("style", one.id), onclick: () => { set(one.id); render(); } }, picture("style", one.id, "rune"))));
+  const button = (rune, on, click, key) => h("button", { id: `${key}-${rune}`, "aria-pressed": String(on), onfocus: () => tellRune(rune), onmouseenter: () => tellRune(rune), onclick: () => { click(); render(); } }, picture("rune", rune, "rune"), h("span", null, name("rune", rune)));
+  const styles = (current, other, set, key) => h("div", { className: "slot styles" }, all.filter((one) => one.id !== other).map((one) => h("button", { id: `${key}-${one.id}`, "aria-pressed": String(one.id === current), "aria-label": name("style", one.id), title: name("style", one.id), onclick: () => { set(one.id); render(); } }, picture("style", one.id, "rune"))));
   const ready = page.runes.length === 9 && page.runes.every(Boolean) && champion > 0;
   const text = h("div", { id: "rune-text", className: "stack" });
   const save = () => useSetup(champion, { ...page, title: name("rune", page.runes[0]), keystone: name("rune", page.runes[0]) });
-  const place = h("div", { className: "stack" }, top, h("div", { className: "editor" }, h("div", { className: "trees" },
+  const place = h("div", { className: "stack wide-gap" }, top, cards, h("div", { className: "editor" }, h("div", { className: "trees" },
     h("section", null, h("h2", null, name("style", page.primary)), styles(page.primary, null, (id) => { page.primary = id; page.runes.splice(0, 4, 0, 0, 0, 0); if (page.secondary === id) { page.secondary = all.find((one) => one.id !== id).id; page.runes.splice(4, 2, 0, 0); } }, "first"),
-      first.slots.slice(0, 4).map((ids, row) => h("div", { className: "slot", role: "group", "aria-label": row ? `Row ${row}` : "Keystone" }, ids.map((rune) => button(rune, page.runes[row] === rune, () => { page.runes[row] = rune; }, "a"))))),
+      first.slots.slice(0, 4).map((ids, row) => h("div", { className: `slot ${row ? "" : "keystones"}`, role: "group", "aria-label": row ? `Row ${row}` : "Keystone" }, ids.map((rune) => button(rune, page.runes[row] === rune, () => { page.runes[row] = rune; }, "a"))))),
     h("section", null, h("h2", null, name("style", page.secondary)), styles(page.secondary, page.primary, (id) => { page.secondary = id; page.runes.splice(4, 2, 0, 0); }, "second"),
       second.slots.slice(1, 4).map((ids, row) => h("div", { className: "slot", role: "group", "aria-label": `Row ${row + 1}` }, ids.map((rune) => button(rune, page.runes.slice(4, 6).includes(rune), () => pickSecond(rune), "b")))),
       h("h2", null, "Shards"), first.slots.slice(4, 7).map((ids, row) => h("div", { className: "slot", role: "group", "aria-label": `Shard ${row + 1}` }, ids.map((rune) => button(rune, page.runes[6 + row] === rune, () => { page.runes[6 + row] = rune; }, `c${row}`))))),
   ), h("div", { className: "stack side" }, h("div", { className: "panel" }, text), h("button", { id: "save-runes", className: "button main large", disabled: !ready, onclick: save }, "Save in League"),
     h("p", { className: "quiet small" }, ready ? `Becomes your page "${championName(champion)} - ${name("rune", page.runes[0])}". It replaces only the page that Pinkpoint made earlier.` : champion ? "Choose a rune in every row first. The second tree needs two." : "Choose a champion first."))));
-  const tellRune = (rune) => { look = rune; text.replaceChildren(h("div", { className: "row tight" }, picture("rune", rune, "rune key"), h("h2", null, name("rune", rune))), h("p", null, app.catalog.rune?.[rune]?.text || "")); };
+  const tellRune = (rune) => { look = rune; text.replaceChildren(picture("rune", rune, "keystone"), h("p", { className: "big" }, name("rune", rune)), h("p", null, app.catalog.rune?.[rune]?.text || "")); };
   tellRune(look || page.runes[0] || first.slots[0][0]);
   return place;
 }
@@ -127,7 +131,7 @@ function items() {
   if (!sets) return failed ? h("div", { className: "row" }, h("p", null, "League did not send your item sets."), h("button", { className: "button", onclick: () => { failed = false; render(); findSets(); } }, "Try again")) : h("p", { className: "quiet" }, "Loading your item sets…");
   const open = (one) => { set = { uid: one.uid, title: one.title, champion: one.champions[0] || champion, blocks: one.blocks.map((block) => ({ name: block.name, items: [...block.items] })) }; block = 0; render(); };
   return h("div", { className: "stack" }, h("div", { className: "row" }, h("button", { id: "new-set", className: "button main", onclick: () => { if (!champion) champion = champions()[0].id; set = blank(); block = 0; render(); } }, "New item set")),
-    sets.length ? h("div", { className: "abilities" }, sets.map((one) => h("section", { className: "panel" }, h("div", { className: "row tight" }, one.champions[0] > 0 && picture("champion", one.champions[0], "face middle"), h("h2", { className: "grow cut" }, one.title),
+    sets.length ? h("div", { className: "abilities" }, sets.map((one) => h("section", { className: "panel shop-set" }, h("div", { className: "row tight" }, one.champions[0] > 0 && picture("champion", one.champions[0], "face middle"), h("h2", { className: "grow cut" }, one.title),
       one.ours ? h("button", { className: "button", "aria-label": `Change ${one.title}`, onclick: () => open(one) }, "Change") : h("span", { className: "quiet small" }, "Made in League")),
     one.blocks.map((block) => h("div", null, h("p", { className: "quiet small" }, block.name), h("div", { className: "items wrap" }, block.items.map((id) => picture("item", id, "item", true)))))))) : h("p", { className: "quiet" }, "No item sets yet. A set shows up in the shop of the game."),
     h("p", { className: "quiet small" }, "Pinkpoint changes only sets that it made. Your own sets stay as they are."));

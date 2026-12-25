@@ -1,6 +1,6 @@
 // Follows the user: home, lobby, champion select, the running game and the match that just ended.
 
-import { app, main, h, api, once, known, picture, name, championName, championId, scene, ROLES, queueName, clock, usual, useSetup, tell, tone, signed, counted, wins, rate, runeList, percent, panel, empty, thousands, itemRow } from "./core.js";
+import { app, main, h, api, once, known, picture, name, championName, championId, scene, art, still, ROLES, queueName, clock, usual, useSetup, tell, tone, signed, counted, wins, rate, runeList, percent, panel, empty, thousands, itemRow } from "./core.js";
 import { homeView } from "./home.js";
 import { load } from "./matches.js";
 import { matchView } from "./match.js";
@@ -110,7 +110,7 @@ function draft(live) {
     h("div", { className: "draft" },
       h("div", { className: "stack" }, h("h2", null, "Your team"), h("ul", { className: "seats" }, board.mine.map((one) => seat(one, true))), damage(board.mine, "Your team's damage")),
       h("div", { className: "stack" }, board.has_bench && bench(board), champion ? [
-        scene(champion, "low", h("div", { className: "row" }, picture("champion", champion, "face large"), h("div", null, h("h1", null, championName(champion)), h("p", { className: "quiet" }, history(champion, role))))),
+        scene(champion, "low", h("div", null, h("div", null, h("h1", null, championName(champion)), h("p", { className: "quiet" }, history(champion, role))))),
         setups.length ? h("fieldset", { className: "stack" }, h("legend", { className: "hidden" }, "Rune page"), setups.map((page, index) => h("label", { className: "choice" },
           h("span", { className: "row apart" }, h("span", { className: "row tight" }, h("input", { type: "radio", name: "page", id: `page-${index}`, checked: index === chosen, onchange: () => { chosen = index; } }), h("b", null, page.title)),
             h("span", { className: "row tight" }, h("span", { className: "quiet small" }, page.from), page.spells.map((id) => picture("spell", id, "spell", true)))),
@@ -137,7 +137,7 @@ function pagesFor(live, role) {
 function seat(one, ours) {
   const id = one.champion || one.planned;
   const state = one.banning ? "Banning" : one.picking ? "Picking" : one.locked || (one.champion && !one.planned) ? "" : one.planned ? "Plans this pick" : "";
-  return h("li", { className: `seat ${one.me ? "me" : ""}` }, picture("champion", id, `face ${one.champion ? "" : "planned"}`),
+  return h("li", { className: `seat ${one.me ? "me" : ""} ${one.champion ? "" : "planned"}` }, id > 0 && still(id),
     h("div", { className: "cut" }, h("p", { className: "strong cut" }, id ? championName(id) : ours ? "No pick yet" : "Not picked"),
       h("p", { className: "quiet small cut" }, [one.me && "You", ROLES[one.role], state].filter(Boolean).join(" · "))), id > 0 && one.spells.some(Boolean) && h("div", { className: "items" }, one.spells.map((spell) => picture("spell", spell, "tiny", true))));
 }
@@ -184,39 +184,59 @@ function bench(board) {
 
 /* The running game. Built once, and after that only texts change. */
 
+const ARROWS = { ahead: "▲", behind: "▼", even: "" };
+
 function game(live) {
   const cells = [];
-  const text = (tag, look, read) => { const place = h(tag, { className: look }); cells.push((now) => { const value = String(read(now)); if (place.textContent !== value) place.textContent = value; }); return place; };
-  const team = (now, ours) => now.players.filter((one) => one.ours === ours).sort((a, b) => Object.keys(ROLES).indexOf(a.role) - Object.keys(ROLES).indexOf(b.role));
+  /** An element that is filled again only when its value changes. `show` makes the content of it. */
+  const text = (tag, look, read, show = (value) => [String(value)]) => {
+    const place = h(tag, { className: look });
+    let was = null;
+    cells.push((now) => { const value = read(now); const key = String(value); if (key !== was) { was = key; place.replaceChildren(...show(value)); } });
+    return place;
+  };
+  const order = Object.keys(ROLES);
+  const team = (now, ours) => now.players.filter((one) => one.ours === ours).sort((a, b) => order.indexOf(a.role) - order.indexOf(b.role));
   const me = (now) => now.players.find((one) => one.me);
   const per = (now) => me(now).cs / Math.max(1, now.time / 60);
-  const average = usual(championId(me(live.game).alias));
-  const lane = ["CLASSIC", "PRACTICETOOL"].includes(live.game.mode);
-  const kills = (now) => team(now, true).reduce((total, one) => total + one.kills, 0);
-  const left = (now, index) => { const one = now.objectives[index]; if (!one) return ""; const wait = one.at - now.time; return wait > 0 ? clock(wait) : "Is up"; };
-  const items = (find) => { const place = h("div", { className: "items" }); let was = ""; cells.push((now) => { const all = find(now)?.items || []; if (was !== String(all)) { was = String(all); place.replaceChildren(...itemRow(all).childNodes); } }); return place; };
-  const board = (ours) => h("div", { className: "panel wide" }, h("table", null, h("caption", null, h("b", null, ours ? "Your team" : "Enemy team")),
-    h("thead", null, h("tr", null, ["Champion", "Level", "K / D / A", "CS", "Items"].map((head) => h("th", { scope: "col" }, head)))),
-    h("tbody", null, team(live.game, ours).map((one, index) => { const find = (now) => team(now, ours)[index]; return h("tr", { className: one.me ? "me" : "" },
-      h("td", null, h("div", { className: "who" }, picture("champion", championId(one.alias), "face middle"), h("span", { className: "cut" }, one.champion), h("span", { className: "quiet small" }, ROLES[one.role]))),
-      h("td", null, text("span", "", (now) => find(now)?.level ?? "")), h("td", null, text("span", "", (now) => { const who = find(now); return who ? `${who.kills} / ${who.deaths} / ${who.assists}` : ""; })),
-      h("td", null, text("span", "", (now) => find(now)?.cs ?? "")), h("td", null, items(find))); }))));
-  const big = (label, read, more) => h("div", { className: "fact" }, h("dt", null, label), text("dd", "", read), more);
-  const page = h("div", { className: "page plain" },
-    h("div", { className: "row apart" }, h("h1", null, `In game as ${me(live.game).champion}`), h("p", { className: "big" }, text("span", "", (now) => clock(now.time)))),
-    h("div", { className: "columns" }, h("div", { className: "stack" }, h("section", { className: "panel" }, h("div", { className: "row apart" },
-      h("div", null, h("p", { className: "quiet" }, "CS per minute"), h("p", { className: "huge" }, text("span", "", (now) => per(now).toFixed(1)))),
-      average && lane && h("div", { className: "stack" }, h("p", null, "Your average ", h("b", null, average.cs.toFixed(1))), text("p", "quiet", (now) => {
-        const gap = Math.round((per(now) - average.cs) * now.time / 60);
-        return now.time < 180 ? "Compared after 3 minutes" : gap === 0 ? "Exactly on your average" : `${Math.abs(gap)} CS ${gap > 0 ? "ahead of" : "behind"} it`;
-      }))),
-    h("dl", { className: "facts" }, big("K / D / A", (now) => `${me(now).kills} / ${me(now).deaths} / ${me(now).assists}`), big("Kill participation", (now) => kills(now) ? percent(me(now).kills + me(now).assists, kills(now)) : "–"),
-      big("Gold to spend", (now) => thousands(now.gold)), big("Vision score", (now) => Math.round(me(now).vision)), big("Total CS", (now) => me(now).cs))), board(true), board(false)),
-    h("div", { className: "stack" }, live.game.objectives.length > 0 && panel("Next objectives", h("dl", { className: "facts" }, live.game.objectives.map((_, index) => h("div", { className: "fact" }, text("dt", "", (now) => now.objectives[index]?.name || ""), text("dd", "", (now) => left(now, index))))), h("p", { className: "quiet small" }, "Counted from the kills that the game announces to everyone.")),
-      panel("Your skills", h("dl", { className: "facts" }, ["Q", "W", "E", "R"].map((key) => h("div", { className: "row tight" }, picture("ability", championId(me(live.game).alias) * 10 + "QWER".indexOf(key) + 1, "ability"), big(key, (now) => now.skills[key]))))),
-      advice(championId(me(live.game).alias), me(live.game).role),
-      live.link && h("button", { className: "button", onclick: () => api("lolalytics", {}) }, "Open matchup on Lolalytics"))));
-  const shape = (now) => JSON.stringify([now.players.map((one) => [one.alias, one.ours, one.me]), now.objectives.length]);
+  const kills = (now, ours) => team(now, ours).reduce((total, one) => total + one.kills, 0);
+  const slashed = (parts) => parts.flatMap((part, index) => index ? [h("i", null, "/"), String(part)] : [String(part)]);
+  const score = (one) => one ? [one.kills, one.deaths, one.assists] : [];
+  const champion = championId(me(live.game).alias);
+  const standard = ["CLASSIC", "PRACTICETOOL", "SWIFTPLAY"].includes(live.game.mode);
+  const lanes = [true, false].every((ours) => { const all = team(live.game, ours); return all.length === 5 && all.every((one, index) => one.role === order[index]); });
+
+  const player = (ours, first) => (one, index) => {
+    const find = (now) => team(now, ours)[index];
+    return h("li", { className: `player ${one.me ? "you" : ""}` }, still(championId(one.alias)), h("div", { className: "who-plays" },
+      h("h3", { className: "cut" }, one.champion, one.me && h("span", { className: "mine" }, " You"), h("span", { className: "hidden" }, `${ROLES[one.role] ? `, ${ROLES[one.role]}` : ""}, ${first}`)),
+      h("p", { className: "score" }, h("span", { className: "hidden" }, "K / D / A "), text("span", "", (now) => score(find(now)), slashed)),
+      h("p", { className: "more" }, text("span", "count", (now) => `${find(now)?.cs ?? 0} CS`), text("span", "", (now) => `Level ${find(now)?.level ?? 1}`)),
+      text("div", "items", (now) => find(now)?.items || [], (ids) => [...itemRow(ids).childNodes])));
+  };
+  const strip = (ours, label) => {
+    const all = team(live.game, ours);
+    return all.length > 0 && [h("div", { className: "team" }, h("h2", null, label), h("p", null, text("b", "", (now) => kills(now, ours)), " kills")), h("ol", { className: "strip" }, all.map(player(ours, label.toLowerCase())))];
+  };
+  const own = (label, look, read, show) => h("div", null, h("dt", null, label), text("dd", look, read, show));
+  const wait = (now, index) => Math.ceil((now.objectives[index]?.at ?? 0) - now.time);
+  const skills = h("section", { className: "shade stack" }, h("h2", null, "Your skills"), h("ul", { className: "levels" }, ["Q", "W", "E", "R"].map((key, index) => h("li", null, picture("ability", champion * 10 + index + 1, ""), h("span", null, key), text("b", "", (now) => now.skills[key])))),
+    advice(champion, me(live.game).role), live.link && h("button", { id: "lolalytics", className: "button solid", onclick: () => api("lolalytics", {}) }, "Open matchup on Lolalytics"));
+
+  const page = h("div", { className: "live" }, h("div", { className: "film", "aria-hidden": "true" }, art(champion)),
+    h("section", { className: "stage", "aria-label": "Your numbers" }, h("div", { className: "pace" },
+      h("header", { className: "shade" }, h("h1", null, `In game as ${me(live.game).champion}`), text("time", "", (now) => clock(now.time))),
+      standard ? pace(live, champion, text, cells, per, me) : h("div", null, h("p", { className: "label" }, "Kill participation"), text("p", "number long", (now) => kills(now, true) ? percent(me(now).kills + me(now).assists, kills(now, true)) : "–")),
+      h("dl", { className: "tally shade" }, own("K / D / A", "lead", (now) => score(me(now)), slashed),
+        standard ? own("Kill participation", "", (now) => kills(now, true) ? percent(me(now).kills + me(now).assists, kills(now, true)) : "–") : own("CS per minute", "", (now) => per(now).toFixed(1)),
+        own("Gold to spend", "", (now) => thousands(now.gold)), own("Vision score", "", (now) => Math.round(me(now).vision)), own("Total CS", "", (now) => me(now).cs))),
+    h("div", { className: "aside" }, live.game.objectives.length > 0 && h("section", { className: "shade" }, h("h2", null, "Next objectives"),
+      h("dl", { className: "next" }, live.game.objectives.map((_, index) => h("div", null, h("dt", null, text("span", "", (now) => now.objectives[index]?.name || ""), text("small", "", (now) => wait(now, index) > 0 ? "until it appears" : "")), text("dd", "", (now) => wait(now, index) > 0 ? clock(wait(now, index)) : "Is up")))),
+      h("p", { className: "small" }, "Counted from the kills that the game announces to everyone.")), skills)),
+    h("section", { className: "cast", "aria-label": "Both teams" }, strip(true, "Your team"), h("span"), h("ol", { className: "lanes", "aria-hidden": "true" }, lanes && order.map((role) => h("li", null, ROLES[role]))), strip(false, "Enemy team")));
+  page.style.setProperty("--count", Math.min(5, Math.max(...[true, false].map((ours) => team(live.game, ours).length))));
+  page.style.setProperty("--rows", [true, false].reduce((rows, ours) => rows + Math.ceil(team(live.game, ours).length / 5), 0));
+  const shape = (now) => JSON.stringify([now.players.map((one) => [one.alias, one.ours, one.me, one.role]), now.objectives.length, Object.keys(app.catalog).length, app.me?.matches?.[0]?.id]);
   const built = shape(live.game);
   const fill = (now) => cells.forEach((cell) => cell(now));
   fill(live.game);
@@ -228,10 +248,28 @@ function game(live) {
   return page;
 }
 
+/** The large number, and a bar that compares it with the user's own average. */
+function pace(live, champion, text, cells, per, me) {
+  const average = usual(champion);
+  const number = h("p", { className: "number" });
+  cells.push((now) => { const value = per(now).toFixed(1); if (number.textContent !== value) { number.textContent = value; number.classList.toggle("long", value.length > 3); } });
+  if (!average) return h("div", null, h("p", { className: "label" }, "CS per minute"), number, h("p", { className: "shade" }, "Your average appears here after three saved matches on Summoner's Rift."));
+  const most = Math.max(10, Math.ceil(average.cs + 2));
+  const gap = (now) => Math.round((per(now) - average.cs) * now.time / 60);
+  const state = (now) => now.time < 180 || gap(now) === 0 ? "even" : gap(now) > 0 ? "ahead" : "behind";
+  const bar = h("div", { className: "against shade" }, h("p", { className: "average" }, "Average ", h("b", null, average.cs.toFixed(1))), h("div", { className: "track", "aria-hidden": "true" }, ["base", "extra", "tick"].map((part) => h("span", { className: part }))),
+    text("p", "verdict", (now) => [state(now), now.time < 180 ? "" : gap(now)], ([how, by]) => by === "" ? ["The comparison starts at 3:00"] : by === 0 ? ["Exactly on your average"]
+      : [h("strong", { className: how === "ahead" ? "win" : "loss" }, h("span", { className: "arrow", "aria-hidden": "true" }, ARROWS[how]), `${Math.abs(by)} CS ${how}`), how === "ahead" ? " of your average" : " your average"]));
+  const part = (value) => `${Math.min(100, value / most * 100)}%`;
+  bar.style.setProperty("--average", part(average.cs));
+  cells.push((now) => { bar.style.setProperty("--now", part(per(now))); bar.classList.toggle("behind", per(now) < average.cs); bar.classList.toggle("early", now.time < 180); });
+  return h("div", null, h("p", { className: "label" }, "CS per minute"), number, bar);
+}
+
 function advice(champion, role) {
   const all = statistics()?.champions?.[champion]?.[role];
   const skills = all?.skills?.[0];
-  return skills && enough(skills.games) && panel("Most played skill order", h("p", null, h("b", null, `Start ${[...skills.start].join(", ")}. Then max ${[...skills.max].join(", ")}`)), h("p", { className: "quiet small" }, `${percent(skills.wins, skills.games)} wins in ${thousands(skills.games)} games`));
+  return skills && enough(skills.games) && h("div", null, h("p", { className: "strong" }, `Start ${[...skills.start].join(", ")}. Then max ${[...skills.max].join(", ")}`), h("p", { className: "small" }, `Most played, ${percent(skills.wins, skills.games)} wins in ${thousands(skills.games)} games`));
 }
 
 /* After the game */
@@ -246,6 +284,6 @@ function over(live, tools) {
   opened = line.id;
   const place = h("div", { className: "stack" }, h("p", { className: "quiet" }, "Loading the match…"));
   load(line.id, app.me.puuid).then((match) => { place.replaceChildren(match ? matchView(match, line, tools, start) : h("a", { className: "link", href: "#matches" }, "Open it under Matches")); });
-  return h("div", { className: "page" }, scene(line.champion, "", h("p", null, h("span", { className: `huge ${tone(line.result)}` }, line.result === "Win" ? "Win" : line.result)),
+  return h("div", { className: "page" }, scene(line.champion, "home", h("p", null, h("span", { className: `giant ${tone(line.result)}` }, line.result === "Win" ? "Win" : line.result)),
     h("p", { className: "big" }, `${championName(line.champion)} · ${line.kills} / ${line.deaths} / ${line.assists}`), Number.isInteger(line.lp) && h("p", { className: "big" }, `${signed(line.lp)} LP`)), place);
 }
