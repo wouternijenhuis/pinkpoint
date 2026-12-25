@@ -1,6 +1,6 @@
 [package]
 name = "pinkpoint"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "MIT"
 description = "Tiny Windows app that makes your mouse cursor big and pink (or yellow, or blue)"
@@ -20,6 +20,7 @@ windows-sys = { version = "0.101", features = [
     "Win32_Graphics_Gdi",
     "Win32_Networking_WinHttp",
     "Win32_Security",
+    "Win32_Security_Cryptography",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_LibraryLoader",
     "Win32_System_Registry",

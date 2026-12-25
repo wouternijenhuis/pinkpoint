@@ -6,7 +6,7 @@ A tiny Windows app that makes your mouse cursor big and pink in games, so you st
 
 Left: over the ground, over an enemy, attack-move, and when you cannot attack. Right: the same while you target champions only.
 
-- One small exe. No installer, no login, no ads, no admin rights. It never goes online itself.
+- One small exe. No installer, no login, no ads, no admin rights. It goes online only to [update itself](#updates).
 - An optional [League companion](#league-companion) with your matches, champion select, live game, runes and item sets.
 - Every cursor is 64x64.
 - It sleeps until you need it.
@@ -20,6 +20,14 @@ Left: over the ground, over an enemy, attack-move, and when you cannot attack. R
 The exe is not signed, so Windows may show a SmartScreen warning. The release page lists its SHA-256 checksum.
 
 Leaving the game or exiting puts your own cursors back. If the app was killed and the pink stays, start it and choose **Exit**.
+
+## Updates
+
+Once a day Pinkpoint asks GitHub whether there is a newer version. If there is, you get one message, and **Settings** shows what is new with an **Update** button. One click downloads it, checks its SHA-256 checksum and restarts Pinkpoint. Your settings and matches stay. It never updates by itself, and not during a game. With the League companion on, champion select counts too.
+
+Like any website, GitHub sees your internet address. Pinkpoint sends nothing about you or League. Switch off **Look for updates once a day** and it asks only when you press **Check now**.
+
+Version 0.2.0 and older cannot update themselves, so download the new one once.
 
 ## Games
 
@@ -74,6 +82,8 @@ cargo build --release
 ```
 
 `cargo test --lib` runs the quick tests. `cargo test --bin pinkpoint -- --ignored` draws the panels into `target/panel`, opens the window for a few seconds and reads from a running League client. `cargo test --release --test smoke -- --ignored` drives the real app and takes over your mouse for about 15 seconds.
+
+To release a version, raise it in `Cargo.toml`, add its part to `CHANGELOG.md`, merge that into `main` and run `.\scripts\release.ps1`. GitHub then tests, builds and publishes it as a pre-release, and every Pinkpoint finds it within a day.
 
 While you work on it, `.\scripts\dev.ps1` rebuilds and restarts the app after every change.
 

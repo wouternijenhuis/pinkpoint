@@ -20,16 +20,11 @@ pub fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
 
-/// File name of the program that owns a window. Reads the public process list, so the program
-/// itself is never opened.
-pub fn exe_of(window: HWND) -> Option<String> {
-    let mut id = 0;
+/// The first program in the public process list that `wanted` accepts, by number and file name.
+/// The programs themselves are never opened.
+fn find_program(mut wanted: impl FnMut(u32, &str) -> bool) -> Option<String> {
     // SAFETY: the snapshot is closed below, and `entry` has its size set.
     unsafe {
-        GetWindowThreadProcessId(window, &mut id);
-        if id == 0 {
-            return None;
-        }
         let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if snapshot == INVALID_HANDLE_VALUE {
             return None;
@@ -39,10 +34,11 @@ pub fn exe_of(window: HWND) -> Option<String> {
         let mut found = None;
         let mut more = Process32FirstW(snapshot, &mut entry) != 0;
         while more {
-            if entry.th32ProcessID == id {
-                let name = &entry.szExeFile;
-                let end = name.iter().position(|&c| c == 0).unwrap_or(name.len());
-                found = Some(String::from_utf16_lossy(&name[..end]));
+            let name = &entry.szExeFile;
+            let end = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+            let name = String::from_utf16_lossy(&name[..end]);
+            if wanted(entry.th32ProcessID, &name) {
+                found = Some(name);
                 break;
             }
             more = Process32NextW(snapshot, &mut entry) != 0;
@@ -50,6 +46,18 @@ pub fn exe_of(window: HWND) -> Option<String> {
         CloseHandle(snapshot);
         found
     }
+}
+
+/// File name of the program that owns a window.
+pub fn exe_of(window: HWND) -> Option<String> {
+    let mut id = 0;
+    // SAFETY: `id` outlives the call.
+    unsafe { GetWindowThreadProcessId(window, &mut id) };
+    (id != 0).then(|| find_program(|program, _| program == id))?
+}
+
+pub fn is_running(wanted: impl Fn(&str) -> bool) -> bool {
+    find_program(|_, exe| wanted(exe)).is_some()
 }
 
 /// Opens a web page in the user's own browser.

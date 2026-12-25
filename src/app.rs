@@ -3,16 +3,18 @@
 use crate::companion::{Companion, View, WM_COMPANION};
 use crate::overlay::Overlay;
 use crate::panel::{self, Content, Icon, Row, WM_PANEL, WM_PLACED};
+use crate::updater::{self, Updater, WM_UPDATE};
 use crate::{shell, system, tray, window};
 use pinkpoint::art::Colour;
 use pinkpoint::config::{Config, LEAGUE, Panel, PanelChoice, Shape};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::env;
 use std::ptr::{null, null_mut};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, WPARAM,
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, WPARAM,
 };
 use windows_sys::Win32::Graphics::Dwm::DwmFlush;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -21,6 +23,7 @@ use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey,
 };
+use windows_sys::Win32::UI::Shell::NIN_BALLOONUSERCLICK;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EVENT_SYSTEM_FOREGROUND,
     GetForegroundWindow, GetMessageW, MSG, PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage,
@@ -45,6 +48,8 @@ struct App {
     front_window: HWND,
     /// `None` until the main window exists.
     companion: Option<Arc<Companion>>,
+    /// The same.
+    updater: Option<Arc<Updater>>,
     /// What the panel shows, so that a click means what the user saw.
     view: View,
 }
@@ -158,6 +163,10 @@ fn lines(icons: &[Icon], texts: &[String]) -> Vec<Row> {
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+    /// A new version is in place and has to be started.
+    static RESTART: Cell<bool> = const { Cell::new(false) };
+    /// The last tray message was about a new version.
+    static TOLD_UPDATE: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Explorer sends this message to every window when the taskbar restarts.
@@ -169,12 +178,10 @@ fn with_app<T>(action: impl FnOnce(&mut App) -> T) -> Option<T> {
 }
 
 pub fn run() {
-    // SAFETY: the mutex is meant to live until the process ends.
-    unsafe {
-        CreateMutexW(null(), 0, w!("Local\\Pinkpoint"));
-        if GetLastError() == ERROR_ALREADY_EXISTS {
-            return;
-        }
+    let refused = env::args().any(|argument| argument == updater::REFUSED);
+    let restarted = refused || env::args().any(|argument| argument == updater::UPDATED);
+    if !only_copy(if restarted { 10 } else { 0 }) {
+        return;
     }
     // Never leave the user with replaced cursors after a crash.
     std::panic::set_hook(Box::new(|_| system::restore()));
@@ -188,12 +195,17 @@ pub fn run() {
         in_front: false,
         front_window: null_mut(),
         companion: None,
+        updater: None,
         view: View::Nothing,
     }));
 
     let window = create_window();
     panel::create(window);
-    with_app(|app| app.companion = Some(Arc::new(Companion::new(window, app.config.companion))));
+    with_app(|app| {
+        let companion = Arc::new(Companion::new(window, app.config.companion));
+        app.updater = Some(Arc::new(Updater::new(window, companion.clone())));
+        app.companion = Some(companion);
+    });
     tray::add(window);
     shell::refresh_start_entry();
     apply_system_cursors();
@@ -217,8 +229,37 @@ pub fn run() {
         );
     }
 
+    if refused {
+        with_app(|app| app.updater.as_ref().map(|updater| updater.refused()));
+    }
+    if restarted {
+        show_update(window);
+    }
+
     message_loop();
     system::restore();
+    if RESTART.get() {
+        updater::restart();
+    }
+}
+
+/// Whether no other copy is running. After an update, the old version gets a moment to close.
+fn only_copy(seconds: u64) -> bool {
+    let start = Instant::now();
+    loop {
+        // SAFETY: the mutex is meant to live until the process ends, unless there is another one.
+        unsafe {
+            let mutex = CreateMutexW(null(), 0, w!("Local\\Pinkpoint"));
+            if GetLastError() != ERROR_ALREADY_EXISTS {
+                return true;
+            }
+            if start.elapsed() >= Duration::from_secs(seconds) {
+                return false;
+            }
+            CloseHandle(mutex);
+            Sleep(50);
+        }
+    }
 }
 
 fn create_window() -> HWND {
@@ -413,6 +454,7 @@ fn command(window: HWND, id: usize) {
             });
             update_panels();
             if with_app(|app| app.config.companion) == Some(true) {
+                TOLD_UPDATE.set(false);
                 tray::notify(
                     window,
                     "League companion is on",
@@ -422,6 +464,11 @@ fn command(window: HWND, id: usize) {
             }
         }
         tray::ID_OPEN => open_window(window),
+        tray::ID_UPDATE => show_update(window),
+        tray::ID_UPDATES => {
+            change_config(|config| config.updates = !config.updates);
+            with_app(|app| app.updater.as_ref().map(|updater| updater.switched()));
+        }
         tray::ID_LOLALYTICS => {
             if let Some(url) = with_app(|app| app.view.url().map(str::to_owned)).flatten() {
                 shell::open_url(&url);
@@ -441,10 +488,11 @@ fn command(window: HWND, id: usize) {
                 update_panels();
             }
         }
-        // SAFETY: `window` is our own.
-        tray::ID_EXIT => unsafe {
-            DestroyWindow(window);
-        },
+        tray::ID_EXIT | tray::ID_RESTART => {
+            RESTART.set(id == tray::ID_RESTART);
+            // SAFETY: `window` is our own.
+            unsafe { DestroyWindow(window) };
+        }
         _ => {
             let colour = Colour::ALL.get(id.wrapping_sub(tray::ID_COLOUR));
             let shape = Shape::ALL.get(id.wrapping_sub(tray::ID_SHAPE));
@@ -469,9 +517,20 @@ fn command(window: HWND, id: usize) {
 }
 
 fn open_window(window: HWND) {
-    if let Some(companion) = with_app(|app| app.companion.clone()).flatten() {
-        window::open(companion, window);
+    if let Some((Some(companion), Some(updater))) =
+        with_app(|app| (app.companion.clone(), app.updater.clone()))
+    {
+        window::open(companion, updater, window);
     }
+}
+
+fn show_update(window: HWND) {
+    with_app(|app| app.updater.as_ref().map(|updater| updater.show()));
+    open_window(window);
+}
+
+fn newer_version() -> Option<String> {
+    with_app(|app| app.updater.as_ref()?.found()).flatten()
 }
 
 unsafe extern "system" fn window_proc(
@@ -487,7 +546,29 @@ unsafe extern "system" fn window_proc(
                 let matchup = app.view.url().is_some();
                 (app.config.clone(), app.last_app.clone(), matchup)
             }) {
-                tray::show_menu(window, &config, last_app.as_deref(), matchup);
+                let newer = newer_version();
+                tray::show_menu(
+                    window,
+                    &config,
+                    last_app.as_deref(),
+                    matchup,
+                    newer.as_deref(),
+                );
+            }
+        }
+        // A click on the message about a new version.
+        tray::WM_TRAY if lparam as u32 == NIN_BALLOONUSERCLICK && TOLD_UPDATE.get() => {
+            show_update(window);
+        }
+        WM_UPDATE => {
+            if let Some(version) = newer_version() {
+                TOLD_UPDATE.set(true);
+                let title = format!("Pinkpoint {version} is ready");
+                tray::notify(
+                    window,
+                    &title,
+                    "Click here to see what is new and to update.",
+                );
             }
         }
         WM_COMPANION => {

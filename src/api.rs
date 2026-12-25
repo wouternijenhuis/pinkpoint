@@ -2,6 +2,7 @@
 
 use crate::companion::{self, Companion};
 use crate::lcu::{Lcu, now};
+use crate::updater::{self, Updater};
 use crate::{shell, tray};
 use pinkpoint::art::Colour;
 use pinkpoint::config::{Panel, Shape};
@@ -71,6 +72,7 @@ impl Reply {
 
 pub struct Api {
     companion: Arc<Companion>,
+    updater: Arc<Updater>,
     /// The main window, which carries out changes to the settings.
     owner: isize,
     catalog: Mutex<Option<Names>>,
@@ -93,9 +95,10 @@ fn is_puuid(text: &str) -> bool {
 }
 
 impl Api {
-    pub fn new(companion: Arc<Companion>, owner: HWND) -> Self {
+    pub fn new(companion: Arc<Companion>, updater: Arc<Updater>, owner: HWND) -> Self {
         Self {
             companion,
+            updater,
             owner: owner as isize,
             catalog: Mutex::new(None),
         }
@@ -127,7 +130,7 @@ impl Api {
             ("GET", ["api", "profile"]) => Some(self.own_profile()),
             ("GET", ["api", "profile", puuid]) if is_puuid(puuid) => self.profile(puuid),
             ("GET", ["api", "match", id, puuid]) if is_puuid(puuid) => self.game(id, puuid),
-            ("GET", ["api", "live"]) => Some(self.companion.view().describe()),
+            ("GET", ["api", "live"]) => Some(self.live()),
             ("GET", ["api", "champion", id]) => self.champion(id.parse().ok()?),
             ("GET", ["api", "mastery"]) => self.mastery(),
             ("GET", ["api", "statistics"]) => Some(self.statistics()),
@@ -151,7 +154,16 @@ impl Api {
                 _ => None,
             },
             ("POST", ["api", "lolalytics"]) => self.command(tray::ID_LOLALYTICS),
-            ("GET", ["api", "settings"]) => Some(settings()),
+            ("GET", ["api", "settings"]) => Some(self.settings()),
+            ("POST", ["api", "update"]) => {
+                match body()?["action"].as_str()? {
+                    "look" => self.updater.look(),
+                    "install" => self.updater.install(),
+                    "page" => shell::open_url(updater::RELEASES),
+                    _ => return None,
+                }
+                Some(json!({}))
+            }
             ("POST", ["api", "settings"]) => self.change_setting(&body()?),
             _ => None,
         }
@@ -405,8 +417,8 @@ impl Api {
     fn change_setting(&self, change: &Value) -> Option<Value> {
         let name = change["name"].as_str()?;
         // The tray menu may have changed it already, and the commands below switch back and forth.
-        if settings()[name] == change["value"] {
-            return Some(settings());
+        if self.settings()[name] == change["value"] {
+            return Some(self.settings());
         }
         let value = change["value"].as_str().unwrap_or("");
         let panel = Panel::ALL
@@ -414,18 +426,19 @@ impl Api {
             .position(|panel| name.strip_prefix("panel_") == Some(panel.name()));
         if let Some(panel) = panel {
             self.command(tray::ID_PANEL + panel)?;
-            return Some(settings());
+            return Some(self.settings());
         }
         let id = match name {
             "enabled" => tray::ID_ENABLED,
             "companion" => tray::ID_COMPANION,
             "autostart" => tray::ID_AUTOSTART,
+            "updates" => tray::ID_UPDATES,
             "colour" => tray::ID_COLOUR + Colour::ALL.iter().position(|c| c.name() == value)?,
             "shape" => tray::ID_SHAPE + Shape::ALL.iter().position(|s| s.name() == value)?,
             _ => return None,
         };
         self.command(id)?;
-        Some(settings())
+        Some(self.settings())
     }
 
     /// Does the same as a choice in the tray menu, and waits until it is done.
@@ -444,23 +457,33 @@ impl Api {
         };
         (sent != 0).then(|| json!({}))
     }
-}
 
-fn settings() -> Value {
-    let config = shell::load_config();
-    json!({
-        "panel_runes": config.panel(Panel::Runes).shown,
-        "panel_numbers": config.panel(Panel::Numbers).shown,
-        "panel_timers": config.panel(Panel::Timers).shown,
-        "enabled": config.enabled,
-        "companion": config.companion,
-        "autostart": shell::starts_with_windows(),
-        "colour": config.colour.name(),
-        "colours": Colour::ALL.map(Colour::name),
-        "shape": config.shape.name(),
-        "shapes": Shape::ALL.map(Shape::name),
-        "version": env!("CARGO_PKG_VERSION"),
-    })
+    /// What League is doing, and the two things that the window must know about updates.
+    fn live(&self) -> Value {
+        let mut live = self.companion.view().describe();
+        live["update"] = json!(self.updater.found());
+        live["show_update"] = json!(self.updater.take_show());
+        live
+    }
+
+    fn settings(&self) -> Value {
+        let config = shell::load_config();
+        json!({
+            "panel_runes": config.panel(Panel::Runes).shown,
+            "panel_numbers": config.panel(Panel::Numbers).shown,
+            "panel_timers": config.panel(Panel::Timers).shown,
+            "enabled": config.enabled,
+            "companion": config.companion,
+            "autostart": shell::starts_with_windows(),
+            "colour": config.colour.name(),
+            "colours": Colour::ALL.map(Colour::name),
+            "shape": config.shape.name(),
+            "shapes": Shape::ALL.map(Shape::name),
+            "updates": config.updates,
+            "update": self.updater.describe(),
+            "version": env!("CARGO_PKG_VERSION"),
+        })
+    }
 }
 
 #[cfg(test)]
@@ -471,7 +494,9 @@ mod tests {
     #[test]
     #[ignore = "needs a running League client"]
     fn talks_to_the_real_client() {
-        let api = Api::new(Arc::new(Companion::new(null_mut(), true)), null_mut());
+        let companion = Arc::new(Companion::new(null_mut(), true));
+        let updater = Arc::new(Updater::new(null_mut(), companion.clone()));
+        let api = Api::new(companion, updater, null_mut());
         let get = |path: &str| {
             let reply = api.answer("GET", path, b"");
             assert!(reply.found, "{path}");
