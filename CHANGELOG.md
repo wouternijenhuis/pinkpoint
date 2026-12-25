@@ -2,7 +2,7 @@
 
 The release workflow publishes the part of the version as release notes, and Pinkpoint shows them under **Settings**, **Updates**. So keep each line short and plain.
 
-## 0.8.0
+## 26.12.0
 
 - New page **Players**: find anybody on your server by Riot ID, look through the ladder and follow players.
 - Builds per lane opponent: choose who you play against and see the runes, items and skills that win most there. Champion select offers them too.
