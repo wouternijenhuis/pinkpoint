@@ -28,9 +28,9 @@ There are two products, because Riot wants one registration per project and does
 >
 > It has no ads, no account, no server and no payments. All data stays on the player's PC. It does not use a Riot API key. It reads the League Client API and the Live Client Data API on the same PC. It does not read the game's memory, inject code or change game files.
 >
-> After a click on a player in a finished match it shows the rank and recent matches of that player, as far as the client shows them. A button opens the page of the player's champion and lane opponent on Lolalytics in the browser.
+> The player can look up others by Riot ID, on the ladders that the client has, or with a click in a finished match. The app then shows the rank, champion mastery and last 20 matches of that player, as far as the client shows them, but no custom games and no profiles that are set to private. The player can keep a list of players to follow on their own PC. None of this is offered for people whose names League hides. A button opens the page of the player's champion and lane opponent on Lolalytics in the browser.
 >
-> The download contains no win rates. A separate program in the repository can count them from ranked and ARAM matches with a user's own personal key. If a user puts it beside the app, the app can start and stop it and shows its file. After a click the app also asks it for the numbers of the user's own older matches, and opens those through the client. A user can also open the file of a friend. Augments and Arena items are not counted.
+> The download contains no win rates. A separate program in the repository can count them from ranked and ARAM matches with a user's own personal key. If a user puts it beside the app, the app can start and stop it and shows its file. After a click the app also asks it for the numbers of the user's own older matches, and opens those through the client. A user can also open the file of a friend. Augments and Arena items are not counted. From that count the app shows win rates and builds per champion, role and lane opponent, pairs of champions, differences between the last two patches, and recent builds of Challenger and Grandmaster players without saying who played. In ARAM champion select it shows the win rate of each champion on the bench, without advice which one to take.
 >
 > The ideas for picks and bans always give a choice of several champions with reasons, or nothing, from the player's own results and totals per champion. The app guesses the role of each enemy champion from where that champion is usually played. It uses only champions, never who the other players are.
 >
@@ -44,10 +44,12 @@ There are two products, because Riot wants one registration per project and does
 |---|---|
 | `GET /lol-gameflow/v1/gameflow-phase`, `/session` | What to show: lobby, champion select, game or result |
 | `GET /lol-summoner/v1/current-summoner` | Name and icon of the player |
-| `GET /lol-summoner/v2/summoners/puuid/{puuid}` | Names in the player's own lobby, and a player from a finished match after a click |
-| `GET /lol-ranked/v1/current-ranked-stats`, `/ranked-stats/{puuid}`, `/current-lp-change-notification` | Rank and LP over time, and the rank of a player from a finished match after a click |
-| `GET /lol-match-history/v1/products/lol/{puuid}/matches`, `/games/{id}`, `/game-timelines/{id}` | Match list and details of the player, with what went well and what cost them after the match, and of a player from a finished match after a click |
-| `GET /lol-champion-mastery/v1/local-player/champion-mastery` | Mastery of the player |
+| `GET /lol-summoner/v2/summoners/puuid/{puuid}`, `/summoners?ids=...` | Names in the player's own lobby and on the ladder, and a player that the user opens |
+| `GET /lol-summoner/v1/alias/lookup` | Finds a player by Riot ID, after a click |
+| `GET /lol-ranked/v1/apex-leagues/{queue}/{tier}` | The Challenger, Grandmaster and Master ladders |
+| `GET /lol-ranked/v1/current-ranked-stats`, `/ranked-stats/{puuid}`, `/current-lp-change-notification` | Rank and LP over time, and the rank of a player that the user opens |
+| `GET /lol-match-history/v1/products/lol/{puuid}/matches`, `/games/{id}`, `/game-timelines/{id}` | Match list and details of the player, with what went well and what cost them after the match, and of a player that the user opens |
+| `GET /lol-champion-mastery/v1/local-player/champion-mastery`, `/{puuid}/champion-mastery` | Mastery of the player, and of a player that the user opens |
 | `GET /lol-lobby/v2/lobby` | Who is in the lobby |
 | `GET /lol-matchmaking/v1/ready-check`, `POST .../accept`, `POST .../decline` | Shows a found match, and answers after a click |
 | `GET /lol-champ-select/v1/session` | Teams, bans and the timer. Names are not read |
@@ -70,7 +72,10 @@ There are two products, because Riot wants one registration per project and does
 > 3. May it show rank and recent results of players on the loading screen, only for players whose names the game shows?
 > 4. May it save Riot's recommended runes by itself when the player locks a champion, if the player switched that on?
 
-Pinkpoint does none of these four today.
+> 5. May it show win rates of the champions on the bench in ARAM champion select?
+> 6. May the private statistics keep recent builds of Challenger and Grandmaster players, without names or match numbers?
+
+Pinkpoint does none of the first four today. The last two are in the app, but show nothing until a user adds the counting program with their own key or, for the bench, opens the file of a friend.
 
 ## Pinkpoint statistics
 
@@ -78,7 +83,7 @@ Pinkpoint does none of these four today.
 
 **Description**
 
-> A private program that counts win rates of champions, runes, items and matchups from ranked and ARAM matches, for the developer and a few friends. It uses the ranked lists and match data of the Riot API within the limits of a personal key. It stores only totals and no data about other players. When the user asks for it, it also gets the numbers of up to 300 of the user's own matches, so that the app can open them through the client. The result is not published. Its source code is public, and anybody else who runs it needs their own key. The Pinkpoint app contains no win rates and no key, and only starts this program, if a user added it, and shows the file that it made. The developer gives that file to a few friends by hand.
+> A private program that counts win rates of champions, runes, items and matchups from ranked and ARAM matches, for the developer and a few friends. It uses the ranked lists and match data of the Riot API within the limits of a personal key. It counts pairs of champions and compares patches too. It also keeps up to 12 recent builds per champion and role from Challenger and Grandmaster matches, with the hour, patch, length, tier, LP, result, KDA, lane opponent, runes, spells, items and skill order, but without names, account ids or match numbers. For that it asks for the champion mastery of players on those ladders. Otherwise it stores only totals. When the user asks for it, it also gets the numbers of up to 300 of the user's own matches, so that the app can open them through the client. The result is not published. Its source code is public, and anybody else who runs it needs their own key. The Pinkpoint app contains no win rates and no key, and only starts this program, if a user added it, and shows the file that it made. The developer gives that file to a few friends by hand.
 
 ## After sending
 

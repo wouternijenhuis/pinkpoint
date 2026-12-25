@@ -7,6 +7,7 @@ import * as champions from "./champions.js";
 import * as tiers from "./tiers.js";
 import * as builds from "./builds.js";
 import * as progress from "./progress.js";
+import * as players from "./players.js";
 import * as settings from "./settings.js";
 import { leavePlan } from "./plan.js";
 
@@ -17,6 +18,7 @@ const PAGES = [
   ["tiers", "Tier list", "M5 20V10M12 20V4M19 20v-7"],
   ["builds", "Runes & items", "M12 3l8 9-8 9-8-9zM12 8v8M9 12h6"],
   ["progress", "Progress", "M4 19h16M5 15l4-5 4 3 6-8M15 5h4v4"],
+  ["players", "Players", "M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM3 20c0-3.5 2.5-5.5 6-5.5s6 2 6 5.5M16 4.5a3.5 3.5 0 0 1 0 6.5M18 15c2 .7 3 2.5 3 5"],
   ["settings", "Settings", "M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4"],
 ];
 
@@ -72,7 +74,7 @@ function draw() {
   }
   shown = location.hash;
   drawRail();
-  ({ now: () => now.draw(tools), matches: () => matches.draw(tools), champions: () => champions.draw(tools, id, more), tiers: tiers.draw, builds: builds.draw, progress: () => progress.draw(tools), settings: () => settings.draw(tools) })[page]();
+  ({ now: () => now.draw(tools), matches: () => matches.draw(tools), champions: () => champions.draw(tools, id, more), tiers: () => tiers.draw(tools, id), players: () => players.draw(tools), builds: builds.draw, progress: () => progress.draw(tools), settings: () => settings.draw(tools) })[page]();
   if (same) {
     main.scrollTop = scroll[0];
     const list = main.querySelector(".keep");
@@ -87,14 +89,22 @@ function draw() {
 let asked = 0;
 
 async function openPlayer(puuid) {
+  if (puuid === app.me?.puuid) {
+    goHome();
+    location.hash = "#matches";
+    return;
+  }
   tell("Loading the player…", true);
   const mine = ++asked;
   const answer = await api(`profile/${encodeURIComponent(puuid)}`);
   if (mine !== asked) return tell("");
+  if (answer?.private) return tell("This player hides their profile in League");
   if (!answer) return tell(app.me?.state === "on" ? "League does not show this player" : "Open League to see other players");
   tell("");
   app.other = answer;
   matches.reset();
+  await players.loadFollowed();
+  if (mine !== asked) return;
   if (location.hash === "#matches") draw();
   else location.hash = "#matches";
   say(`Profile of ${answer.name}`);

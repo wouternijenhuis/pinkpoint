@@ -1,8 +1,8 @@
 // "For this game": the skill order, the item set and the notes that the panels in the game show.
 
-import { app, h, api, picture, championName, champions, select, say, tell, percent, thousands } from "./core.js";
+import { app, h, api, picture, championName, champions, select, say, tell, percent, rate, name, thousands } from "./core.js";
 
-import { statistics, enough, PLACES } from "./tiers.js";
+import { statistics, enough, bestAgainst, PLACES } from "./tiers.js";
 import { blocksOf } from "./builds.js";
 
 const ORDERS = ["QWE", "QEW", "WQE", "WEQ", "EQW", "EWQ"];
@@ -44,11 +44,11 @@ async function save() {
 }
 
 /** A place for the editor of a champion. `enemies` are offered first in the list of opponents. */
-export function planFor(champion, enemies = [], role = null) {
+export function planFor(champion, enemies = [], role = null, rival = 0) {
   if (editor?.champion !== champion) editor = make(champion);
   else editor.again();
   editor.offer(enemies);
-  editor.advise(role);
+  editor.advise(role, rival);
   return h("div", { "data-plan": true });
 }
 
@@ -93,7 +93,7 @@ export function swap(main, fresh) {
 }
 
 /** A redraw would close an open list. */
-export const choosing = () => CSS.supports("selector(select:open)") && Boolean(document.querySelector(".plan select:open, #rival:open"));
+export const choosing = () => CSS.supports("selector(select:open)") && Boolean(document.querySelector(".plan select:open, #rival:open, #build-rival:open"));
 
 /** Item sets and opponents can be different the next time, so then there is a new editor. */
 export function leavePlan() {
@@ -169,15 +169,17 @@ function make(champion) {
   /** The most played build from the statistics, for the role of this game. */
   const advice = h("div");
   let advised = null;
-  const advise = (role) => {
+  const advise = (role, rival) => {
     const places = statistics()?.champions?.[champion] || {};
     const place = role && places[role] ? role : Object.keys(places).filter((one) => one !== "ARAM").sort((a, b) => places[b].games - places[a].games)[0];
     const all = places[place];
     const usable = all && enough(all.games) && all.core?.length > 0;
-    const now = usable ? `${place} ${statistics().version}` : "";
+    const now = usable ? `${place} ${statistics().version} ${rival}` : "";
     if (now === advised) return;
     advised = now;
-    advice.replaceChildren(...(usable ? [h("div", { className: "row" }, h("button", { id: "plan-most", className: "button", onclick: () => useBuild(champion, place, all) }, `Use the most played build (${PLACES[place]})`), h("p", { className: "quiet small" }, `${percent(all.wins, all.games)} wins in ${thousands(all.games)} games. Saves an item set in League.`))] : []));
+    const special = usable && bestAgainst(champion, place, rival);
+    const winning = special?.core.length > 0 && !special.core[0].everybody && h("div", { className: "row" }, h("button", { id: "plan-rival", className: "button", onclick: () => useBuild(champion, place, special) }, `Use the build that wins most against ${championName(rival)}`), h("p", { className: "quiet small" }, `${rate(special.core[0].wins, special.core[0].games)} won in this matchup with ${name("item", special.core[0].ids[0])} first. Saves an item set in League.`));
+    advice.replaceChildren(...(usable ? [h("div", { className: "stack" }, winning, h("div", { className: "row" }, h("button", { id: "plan-most", className: "button", onclick: () => useBuild(champion, place, all) }, `Use the most played build (${PLACES[place]})`), h("p", { className: "quiet small" }, `${percent(all.wins, all.games)} wins in ${thousands(all.games)} games. Saves an item set in League.`)))] : []));
   };
 
   const top = h("div", { className: "plan-parts" });

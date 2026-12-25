@@ -25,7 +25,7 @@ fn is_file(all: &Value) -> bool {
     let is_aram = |aram: &Value| {
         has_only(aram, &["matches", "champions"])
             && is_number(&aram["matches"])
-            && are_champions(&aram["champions"], &["ANY"])
+            && are_champions(&aram["champions"], &["ANY"], is_role)
     };
     has_only(
         all,
@@ -40,6 +40,7 @@ fn is_file(all: &Value) -> bool {
             "bans",
             "champions",
             "aram",
+            "change",
         ],
     ) && all["format"] == 1
         && ["platform", "tier", "patch"]
@@ -49,12 +50,35 @@ fn is_file(all: &Value) -> bool {
         && all["updated"].as_u64().is_some_and(|at| at < LATEST)
         && is_number(&all["matches"])
         && all["matches"] != 0
-        && all["bans"].as_object().is_some_and(|bans| {
-            bans.iter()
-                .all(|(id, count)| is_champion(id) && is_number(count))
-        })
-        && are_champions(&all["champions"], &ROLES)
+        && are_bans(&all["bans"])
+        && are_champions(&all["champions"], &ROLES, is_role)
         && (all["aram"].is_null() || is_aram(&all["aram"]))
+        && (all["change"].is_null()
+            || (has_only(&all["change"], &["now", "before"])
+                && is_side(&all["change"]["now"])
+                && is_side(&all["change"]["before"])))
+}
+
+fn are_bans(value: &Value) -> bool {
+    value.as_object().is_some_and(|bans| {
+        bans.iter()
+            .all(|(id, count)| is_champion(id) && is_number(count))
+    })
+}
+
+/// The totals of one patch, to compare with another.
+fn is_side(side: &Value) -> bool {
+    let is_total = |role: &Value| has_only(role, &["games", "wins"]) && is_tally(role);
+    let is_board = |board: &Value, roles: &[&str]| {
+        has_only(board, &["matches", "bans", "champions"])
+            && is_number(&board["matches"])
+            && are_bans(&board["bans"])
+            && are_champions(&board["champions"], roles, is_total)
+    };
+    has_only(side, &["patch", "ranked", "aram"])
+        && is_word(&side["patch"])
+        && is_board(&side["ranked"], &ROLES)
+        && is_board(&side["aram"], &["ANY"])
 }
 
 fn has_only(value: &Value, names: &[&str]) -> bool {
@@ -96,6 +120,18 @@ fn is_tally(value: &Value) -> bool {
 }
 
 fn is_role(role: &Value) -> bool {
+    // Counts from before 0.8 have no matchups.
+    let matchups = role["matchups"].is_null()
+        || role["matchups"].as_object().is_some_and(|all| {
+            all.iter()
+                .all(|(id, one)| is_champion(id) && is_build(one, &[]))
+        });
+    let more = ["late", "versus", "duo", "matchups"];
+    matchups && is_build(role, &more)
+}
+
+/// The builds of a role, or of a matchup, which has no `more`.
+fn is_build(role: &Value, more: &[&str]) -> bool {
     let list = |kind: &str, names: &[&str], good: &dyn Fn(&Value) -> bool| {
         is_list(&role[kind], 0..=1000, |one| {
             is_tally(one)
@@ -112,16 +148,13 @@ fn is_role(role: &Value) -> bool {
             is_list(&one["ids"], 1..=20, is_number)
         })
     };
-    has_only(
-        role,
-        &[
-            "games", "wins", "runes", "spells", "start", "boots", "core", "late", "skills",
-            "versus",
-        ],
-    ) && is_tally(role)
-        && ["spells", "start", "boots", "core", "late"]
-            .into_iter()
-            .all(items)
+    let names = [
+        "games", "wins", "runes", "spells", "start", "boots", "core", "skills",
+    ];
+    has_only(role, &[&names[..], more].concat())
+        && is_tally(role)
+        && ["spells", "start", "boots", "core"].into_iter().all(items)
+        && (more.is_empty() || items("late"))
         && list("runes", &["primary", "secondary", "runes"], &|one| {
             is_number(&one["primary"])
                 && is_number(&one["secondary"])
@@ -130,15 +163,20 @@ fn is_role(role: &Value) -> bool {
         && list("skills", &["start", "max"], &|one| {
             is_word(&one["start"]) && is_word(&one["max"])
         })
-        && list("versus", &["id"], &|one| is_number(&one["id"]))
+        && (more.is_empty() || list("versus", &["id"], &|one| is_number(&one["id"])))
+        // Counts from before 0.8 have no pairs.
+        && (role["duo"].is_null()
+            || list("duo", &["role", "id"], &|one| {
+                ROLES.iter().any(|role| one["role"] == *role) && is_number(&one["id"])
+            }))
 }
 
-fn are_champions(value: &Value, roles: &[&str]) -> bool {
+fn are_champions(value: &Value, roles: &[&str], good: impl Fn(&Value) -> bool) -> bool {
     value.as_object().is_some_and(|champions| {
         champions.iter().all(|(id, all)| {
             is_champion(id)
                 && has_only(all, roles)
-                && all.as_object().is_some_and(|all| all.values().all(is_role))
+                && all.as_object().is_some_and(|all| all.values().all(&good))
         })
     })
 }
@@ -154,10 +192,19 @@ mod tests {
             "runes": [{"primary": 8000, "secondary": 8300, "runes": [1, 2, 3, 4, 5, 6, 7, 8, 9], "games": 4, "wins": 2}],
             "core": [{"ids": [3068], "games": 9, "wins": 9}],
             "skills": [{"start": "QEW", "max": "QEW", "games": 9, "wins": 0}],
-            "versus": [{"id": 17, "games": 3, "wins": 1}]});
+            "versus": [{"id": 17, "games": 3, "wins": 1}],
+            "duo": [{"role": "JUNGLE", "id": 64, "games": 3, "wins": 1}],
+            "matchups": {"17": {"games": 20, "wins": 11, "runes": [], "spells": [], "start": [], "boots": [],
+                "core": [{"ids": [3068], "games": 6, "wins": 4}], "skills": []}}});
+        let side = |patch: &str| {
+            json!({"patch": patch,
+                "ranked": {"matches": 3, "bans": {"17": 1}, "champions": {"54": {"TOP": {"games": 3, "wins": 1}}}},
+                "aram": {"matches": 0, "bans": {}, "champions": {}}})
+        };
         let good = json!({"format": 1, "platform": "euw1", "tier": "EMERALD_PLUS", "patch": "16.24",
             "patches": ["16.24"], "updated": 5, "matches": 9, "bans": {"17": 2},
-            "champions": {"54": {"TOP": role}}, "aram": {"matches": 0, "champions": {}}});
+            "champions": {"54": {"TOP": role}}, "aram": {"matches": 0, "champions": {}},
+            "change": {"now": side("16.24"), "before": side("16.23")}});
         assert_eq!(read(good.to_string().as_bytes()), Some(good.clone()));
         for (path, value) in [
             ("/format", json!(2)),
@@ -183,6 +230,27 @@ mod tests {
                 json!({"NOPE": good["champions"]["54"]["TOP"]}),
             ),
             ("/champions", json!({"054": {}})),
+            ("/champions/54/TOP/duo/0/role", json!("ANY")),
+            ("/champions/54/TOP/duo/0/id", json!("64")),
+            ("/champions/54/TOP/matchups", json!([])),
+            (
+                "/champions/54/TOP/matchups/17",
+                json!({"games": 20, "wins": 11}),
+            ),
+            (
+                "/champions/54/TOP/matchups/17/core/0",
+                json!({"ids": [1], "games": 1, "wins": 2}),
+            ),
+            ("/champions/54/TOP/matchups/17/core/0/ids", json!(["<b>"])),
+            ("/change", json!(1)),
+            ("/change/now", json!(null)),
+            ("/change/now/patch", json!("<b>")),
+            ("/change/before/ranked/champions/54/TOP/wins", json!(4)),
+            (
+                "/change/before/ranked/champions/54/TOP",
+                json!({"games": 3, "wins": 1, "runes": []}),
+            ),
+            ("/change/before/aram/matches", json!(-1)),
         ] {
             let mut bad = good.clone();
             *bad.pointer_mut(path).unwrap() = value;

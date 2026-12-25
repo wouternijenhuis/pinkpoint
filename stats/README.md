@@ -42,6 +42,11 @@ lists the choices. Without a server and tier, an earlier count goes on, also whe
 
 - Ranked solo games, and ARAM apart from those. One in four players is asked for ARAM.
 - The last two patches together, until the newest has 30,000 ranked matches. Then only that one.
+- Builds per lane opponent, by keystone and first finished item. A matchup shows from 20 games.
+- Pairs of champions in the same team: bottom with support, and jungle with top and mid.
+- The newest patch and the one before it beside each other, to see what changed.
+- With `EMERALD_PLUS` also recent builds of Challenger and Grandmaster players. After one in eight
+  players, one of them has a turn. Those matches do not count for the win rates.
 - Nothing while League runs a game. It waits, so it does not use your connection.
 
 ## Speed
@@ -63,6 +68,12 @@ One count is of one server and tier. To count another, delete `statistics-work.j
 In `%LOCALAPPDATA%\Pinkpoint`:
 
 - `statistics.json`: the result that Pinkpoint reads. Totals per champion and role only.
+- `top-builds.json`: up to 12 recent builds per champion and role from the top of the ladder, from
+  the last 45 days. With the hour, patch, length in minutes, tier, LP, result, KDA, lane opponent,
+  whether it is the player's main champion, runes, spells, items and skill order. Without a name,
+  an account id or a match id. Old builds go away while it counts.
+- `patch-changes.json`: what the newest patch changed in champions and items, from Riot's public
+  Data Dragon files.
 - `statistics-status.json`: whether it is counting, waiting or stopped.
 - `statistics-work.json`: the raw totals, the ids of the matches already looked at, and how far
   through the player list the run is. Rare rune and item combinations are dropped,
@@ -72,5 +83,5 @@ In `%LOCALAPPDATA%\Pinkpoint`:
   Pinkpoint, after a click. The question has one of your matches and your account id, which stays on
   this computer. The answer has the numbers of up to 300 of your matches. Pinkpoint then deletes it.
 
-The statistics contain no player names, account ids or anything else about players. Arena and augments
+Apart from your own question, the files contain no player names or account ids. Arena and augments
 are not counted.

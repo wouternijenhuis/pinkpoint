@@ -135,12 +135,22 @@ fn counts_a_whole_match() {
                 {"ids": [6673], "games": 1, "wins": 1}],
             "skills": [{"start": "WQE", "max": "QEW", "games": 1, "wins": 1}],
             "versus": [{"id": 21, "games": 1, "wins": 1}],
+            "duo": [{"role": "JUNGLE", "id": 12, "games": 1, "wins": 1}],
+            "matchups": {},
         })
     );
     let other = &result["champions"]["25"]["UTILITY"];
     assert_eq!(other["wins"], 0);
     assert_eq!(other["versus"], json!([{"id": 15, "games": 1, "wins": 0}]));
     assert_eq!(other["core"], json!([]));
+    assert_eq!(
+        other["duo"],
+        json!([{"role": "BOTTOM", "id": 24, "games": 1, "wins": 0}])
+    );
+    let jungle = result["champions"]["12"]["JUNGLE"]["duo"].as_array();
+    assert_eq!(jungle.unwrap().len(), 2);
+    // There is nothing to compare one patch with.
+    assert_eq!(result["change"], Value::Null);
 }
 
 #[test]
@@ -220,6 +230,19 @@ fn the_last_two_patches_count_together() {
     assert_eq!(count.patches(), ["17.1"]);
     assert_eq!(count.result(0)["champions"]["11"]["TOP"]["games"], 1);
     assert_eq!(count.verdict("EUW1_5", &game("16.24.1")), Verdict::TooOld);
+    // The one before it stays, to compare with.
+    let change = &count.result(0)["change"];
+    assert_eq!(change["now"]["patch"], "17.1");
+    assert_eq!(change["before"]["patch"], "16.24");
+    assert_eq!(
+        change["before"]["ranked"],
+        json!({"matches": 1, "bans": {"99": 1, "7": 1},
+            "champions": change["now"]["ranked"]["champions"]})
+    );
+    assert_eq!(
+        change["before"]["ranked"]["champions"]["11"],
+        json!({"TOP": {"games": 1, "wins": 1}})
+    );
 }
 
 #[test]
@@ -265,7 +288,7 @@ fn keeps_only_the_most_played_combinations() {
         .unwrap()
         .get_mut("TOP")
         .unwrap();
-    for kind in ["core", "versus"] {
+    for kind in ["core", "versus", "duo"] {
         let combinations = role.kinds.get_mut(kind).unwrap();
         combinations.clear();
         for index in 0..500 {
@@ -276,7 +299,7 @@ fn keeps_only_the_most_played_combinations() {
     let kinds = &count.patches[0].ranked.champions["11"]["TOP"].kinds;
     assert_eq!(kinds["core"].len(), KEPT);
     assert!(kinds["core"].contains_key("499") && !kinds["core"].contains_key("299"));
-    assert_eq!(kinds["versus"].len(), 500);
+    assert_eq!((kinds["versus"].len(), kinds["duo"].len()), (500, 500));
     let result = count.result(0);
     let top = &result["champions"]["11"]["TOP"];
     assert_eq!(top["core"].as_array().unwrap().len(), 8);
@@ -307,4 +330,73 @@ fn neither_file_says_anything_about_players() {
         assert!(!text.contains("name"));
         assert!(!text.contains("summoner"));
     }
+}
+
+#[test]
+fn finds_what_wins_against_one_opponent() {
+    let mut role = Role {
+        total: [1000, 500],
+        ..Role::default()
+    };
+    let mut set = |kind: &str, all: &[(&str, Tally)]| {
+        let all = all.iter().map(|&(key, tally)| (key.to_owned(), tally));
+        role.kinds.insert(kind.to_owned(), all.collect());
+    };
+    set("versus", &[("17", [100, 50]), ("86", [19, 19])]);
+    set(
+        "core",
+        &[
+            ("1,2,3", [300, 150]),
+            ("1,3,2", [100, 60]),
+            ("4,5,6", [300, 150]),
+            ("7,8,9", [90, 45]),
+        ],
+    );
+    set("skills", &[("QWE QEW", [500, 250])]);
+    set("runes", &[("80,82,8437,1,2,3,4,5,6,7,8", [500, 250])]);
+    set(
+        "against",
+        &[
+            // Item 4 wins more here. Five won games of item 7 prove less than that. Item 1 loses.
+            ("17 core 1", [50, 20]),
+            ("17 core 4", [40, 27]),
+            ("17 core 7", [5, 5]),
+            ("17 boots 3047", [4, 4]),
+            ("17 skills QWE QEW", [19, 19]),
+            ("17 runes 8437", [60, 33]),
+            ("86 core 1", [19, 19]),
+        ],
+    );
+    let result = role_result(&role);
+    assert_eq!(result["matchups"].as_object().unwrap().len(), 1);
+    let build = &result["matchups"]["17"];
+    assert_eq!((&build["games"], &build["wins"]), (&json!(100), &json!(50)));
+    assert_eq!(
+        build["core"],
+        json!([
+            {"ids": [4, 5, 6], "games": 40, "wins": 27},
+            {"ids": [7, 8, 9], "games": 5, "wins": 5},
+        ])
+    );
+    assert_eq!(
+        (&build["boots"], &build["skills"]),
+        (&json!([]), &json!([]))
+    );
+    assert_eq!(
+        build["runes"][0]["runes"],
+        json!([8437, 1, 2, 3, 4, 5, 6, 7, 8])
+    );
+}
+
+#[test]
+fn counts_choices_against_the_lane_opponent() {
+    let items = Items::read(
+        &crate::items::tests::made_up(),
+        crate::items::SUMMONERS_RIFT,
+    )
+    .unwrap();
+    let mut count = Count::new("euw1", "EMERALD_PLUS");
+    assert!(count.add("EUW1_1", &game("16.24.1"), &timeline(), &items));
+    let work = count.work().to_string();
+    assert!(work.contains("\"21 core 6672\":[1,1]"), "{work}");
 }

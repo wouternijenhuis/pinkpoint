@@ -4,7 +4,7 @@ import { app, main, h, api, once, known, picture, name, championName, championId
 import { homeView } from "./home.js";
 import { load } from "./matches.js";
 import { matchView } from "./match.js";
-import { statistics, enough } from "./tiers.js";
+import { statistics, enough, bestAgainst } from "./tiers.js";
 import { planFor, leavePlan, swap, choosing } from "./plan.js";
 import { likelyRoles, pickIdeas, banIdeas, matchup } from "./scout.js";
 
@@ -113,14 +113,14 @@ function draft(live) {
   const role = ROLES[own?.role] ? own.role : null;
   // A bench means ARAM, where nobody has a role.
   const place = role || (board.has_bench ? "ARAM" : null);
-  const setups = pagesFor(live, place);
+  const { roles, rival } = lane(board, role);
+  const setups = pagesFor(live, place, rival);
   if (chosen >= setups.length) chosen = 0;
   const time = h("p", { className: "huge", role: "timer" });
   const tick = () => { time.textContent = deadline ? Math.max(0, Math.ceil((deadline - Date.now()) / 1000)) : "–"; };
   tick();
   const timer = setInterval(() => time.isConnected ? tick() : clearInterval(timer), 250);
   const bans = (all, look, label) => h("ul", { className: look, "aria-label": label }, all.length ? all.map((id) => h("li", null, picture("champion", id, "face middle", true))) : h("li", { className: "none quiet small" }, "No bans yet"));
-  const { roles, rival } = lane(board, role);
   const picks = role && !own.locked ? pickIdeas(role, rival, free(board, true), allies(board), Boolean(board.pickable)) : [];
   const banning = role && own.can_ban ? banIdeas(role, champion, free(board, false)) : [];
   learn([...board.mine, ...board.theirs].map((one) => one.champion || one.planned).concat(picks.map((one) => one.id)));
@@ -137,7 +137,7 @@ function draft(live) {
             h("span", { className: "row tight" }, h("span", { className: "quiet small" }, page.from), page.spells.map((id) => picture("spell", id, "spell", true)))),
           h("div", { className: "items brief", "aria-hidden": "true" }, page.runes.map((rune, index) => picture("rune", rune, index ? "rune" : "rune key"))),
           runeList(page.primary, page.secondary, page.runes)))) : h("p", { className: "quiet" }, "Riot recommends no runes here. Make your own under Runes & items."),
-        planFor(champion, opponents(board, rival), place)] : ideas(role, suggestions(picks, banning, role), picks.length > 0)),
+        planFor(champion, opponents(board, rival), place, rival)] : ideas(role, suggestions(picks, banning, role), picks.length > 0)),
       h("div", { className: "stack" }, h("h2", null, "Enemy team"), h("ul", { className: "seats" }, board.theirs.map((one) => seat(one, false, roles.get(one.champion)))), opponent(board, champion, role, roles, rival), damage(board.theirs, "Their damage"))),
     h("div", { className: "act" }, h("p", { className: "grow quiet", role: "status" }, live.note || "Changes your League client only when you press the button."),
       live.link && h("button", { id: "lolalytics", className: "button large", onclick: () => api("lolalytics", rival ? { champion, enemy: rival } : {}) }, "Open Lolalytics"),
@@ -145,13 +145,19 @@ function draft(live) {
 }
 
 /** Riot's pages, and the most played one from the user's own statistics. */
-function pagesFor(live, role) {
+function pagesFor(live, role, rival) {
   const pages = live.pages.map((page) => ({ ...page, from: "Riot's advice" }));
   const mine = statistics()?.champions?.[live.id]?.[role];
   const best = mine?.runes?.[0];
   if (best && enough(best.games) && best.runes.length === 9) {
     pages.push({ title: `${name("rune", best.runes[0])}, most played`, keystone: name("rune", best.runes[0]), primary: best.primary, secondary: best.secondary, runes: best.runes,
       spells: mine.spells?.[0]?.ids || [], from: `${percent(best.wins, best.games)} wins in ${thousands(best.games)} games` });
+  }
+  const special = bestAgainst(live.id, role, rival);
+  const winning = special?.runes[0];
+  if (winning?.runes.length === 9 && !winning.everybody) {
+    pages.push({ title: `${name("rune", winning.runes[0])}, best against ${championName(rival)}`, keystone: name("rune", winning.runes[0]), primary: winning.primary, secondary: winning.secondary, runes: winning.runes,
+      spells: special.spells[0]?.ids || [], from: `${rate(winning.wins, winning.games)} won in this matchup` });
   }
   return pages;
 }
@@ -251,7 +257,7 @@ function loading(live) {
   learn([...board.mine, ...board.theirs].map((one) => one.champion));
   const theirs = [...board.theirs].filter((one) => one.champion > 0);
   return h("div", { className: "page" }, scene(champion, "part-of", h("div", null, h("p", { className: "quiet" }, "The game is loading"), h("h1", null, rival ? `${championName(champion)} against ${championName(rival)}` : championName(champion))), h("p", null, history(champion, role))),
-    h("div", { className: "columns" }, h("div", { className: "stack" }, planFor(champion, opponents(board, rival), place)),
+    h("div", { className: "columns" }, h("div", { className: "stack" }, planFor(champion, opponents(board, rival), place, rival)),
       h("div", { className: "stack" }, opponent(board, champion, role, roles, rival), advice(champion, place), live.link && h("button", { id: "lolalytics", className: "button", onclick: () => api("lolalytics", rival ? { champion, enemy: rival } : {}) }, "Open Lolalytics"), theirs.length > 0 && panel("Enemy team", h("ul", { className: "seats" }, theirs.map((one) => seat(one, false, roles.get(one.champion)))), damage(board.theirs, "Their damage")))));
 }
 
@@ -265,7 +271,13 @@ function ideas(role, advised, hasPicks) {
 
 function bench(board) {
   const swap = async (champion) => { if (!await api("bench", { champion })) tell("League did not swap. Try again"); };
-  return panel(`Bench${board.rerolls ? ` · ${board.rerolls} rerolls left` : ""}`, board.bench.length ? h("div", { className: "pick" }, board.bench.map((id) => h("button", { id: `bench-${id}`, "aria-label": `Swap to ${championName(id)}`, title: championName(id), onclick: () => swap(id) }, picture("champion", id, "face")))) : h("p", { className: "quiet" }, "Nobody is on the bench yet."));
+  // Win rates only for the usual ARAM. Other modes on this map are not counted.
+  const told = (id) => {
+    const one = board.queue === 450 && statistics()?.champions?.[id]?.ARAM;
+    return one && enough(one.games) ? `${percent(one.wins, one.games)}` : null;
+  };
+  const some = board.bench.some(told);
+  return panel(`Bench${board.rerolls ? ` · ${board.rerolls} rerolls left` : ""}`, board.bench.length ? [h("div", { className: "pick" }, board.bench.map((id) => h("button", { id: `bench-${id}`, "aria-label": `Swap to ${championName(id)}${told(id) ? `, wins ${told(id)}` : ""}`, title: championName(id), onclick: () => swap(id) }, picture("champion", id, "face"), some && h("span", { className: "small" }, told(id) || "–")))), some && h("p", { className: "quiet small" }, `How often each champion wins in ARAM, ${statistics().shared ? "from the file you opened" : "from your count"}.`)] : h("p", { className: "quiet" }, "Nobody is on the bench yet."));
 }
 
 /* The running game. Built once, and after that only texts change. */

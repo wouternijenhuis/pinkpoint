@@ -2,6 +2,16 @@
 
 The release workflow publishes the part of the version as release notes, and Pinkpoint shows them under **Settings**, **Updates**. So keep each line short and plain.
 
+## 0.8.0
+
+- New page **Players**: find anybody on your server by Riot ID, look through the ladder and follow players.
+- Builds per lane opponent: choose who you play against and see the runes, items and skills that win most there. Champion select offers them too.
+- The bench in ARAM shows how often each champion wins, and the ARAM tier list shows your own results.
+- New under **Tier list**: duos that win together, and what the newest patch changed.
+- Each champion has its best partners, and recent builds of Challenger and Grandmaster players.
+- Everything except **Players** and your own results needs your own Riot key and the separate counting program.
+- Patches have the same number as in Riot's patch notes.
+
 ## 0.7.0
 
 - After a match on Summoner's Rift you see what went well and what cost you, with the moment on the timeline.

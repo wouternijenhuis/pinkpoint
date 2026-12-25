@@ -146,7 +146,15 @@ export const kdaText = (value) => value === "Perfect" ? "Perfect KDA" : `${value
 export const wins = (list) => list.filter((game) => game.result === "Win").length;
 export const losses = (list) => list.filter((game) => game.result === "Loss").length;
 export const tone = (result) => ({ Win: "win", Loss: "loss" })[result] || "quiet";
+/** The difference between two shares in percentage points. */
+export const points = (share) => `${share < 0 ? "−" : "+"}${Math.abs(share * 100).toFixed(1)}`;
 export const signed = (number) => `${number < 0 ? "−" : "+"}${Math.abs(number)}`;
+
+/** Riot counts versions from 2010 and calls patches after the year, so 16.24 is patch 26.24. */
+export const patchName = (version) => {
+  const [year, number] = String(version).split(".");
+  return year >= 15 ? `${Number(year) + 10}.${number}` : `${year}.${number}`;
+};
 
 /** Matches that say something about how well somebody plays. */
 export const counted = (games) => games.filter((game) => !game.custom && (game.result === "Win" || game.result === "Loss"));
