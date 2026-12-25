@@ -276,6 +276,9 @@ impl Worker {
             let mut state = lock(&self.state);
             state.stage = Stage::Idle;
             state.checked = now();
+            // GitHub answers again. Other problems, such as a refused start, stay.
+            let answers = [Failure::Offline, Failure::Status(403), Failure::Wrong].map(reason);
+            state.problem = state.problem.filter(|problem| !answers.contains(problem));
             state.release = release;
             let version = state.release.as_ref().map(|one| one.version.to_string());
             let tell = version
