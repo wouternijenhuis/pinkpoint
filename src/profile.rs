@@ -157,19 +157,111 @@ fn runes(stats: &Value) -> Vec<Value> {
 
 pub const ROLES: [&str; 5] = ["TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY"];
 
-/// The role of every player, by participant number. League often calls the top lane "jungle" too,
-/// so Smite decides. Empty unless both teams have each role exactly once, because a wrong matchup
-/// is worse than none.
-fn roles(participants: &[Value]) -> HashMap<i64, &'static str> {
-    const SMITE: i64 = 11;
+const SMITE: i64 = 11;
+
+fn has_smite(participant: &Value) -> bool {
+    [&participant["spell1Id"], &participant["spell2Id"]]
+        .iter()
+        .any(|spell| number(spell) == SMITE)
+}
+
+/// The lane at a place on Summoner's Rift: 0 top, 1 middle, 2 bottom. `None` in the jungle.
+fn lane_at(position: &Value) -> Option<usize> {
+    let (x, y) = (position["x"].as_i64()?, position["y"].as_i64()?);
+    if (x - y).abs() < 2_200 {
+        Some(1)
+    } else if y > x && (x < 3_600 || y > 11_300) {
+        Some(0)
+    } else if x > y && (y < 3_600 || x > 11_300) {
+        Some(2)
+    } else {
+        None
+    }
+}
+
+/// The role of every player, by participant number: from where they stood early in the game, or
+/// else from League's own words. Empty if either team is unclear, because a wrong matchup is worse
+/// than none.
+fn roles(participants: &[Value], frames: &[Value]) -> HashMap<i64, &'static str> {
+    let mut found = HashMap::new();
+    for team in [100, 200] {
+        let players: Vec<&Value> = participants
+            .iter()
+            .filter(|one| number(&one["teamId"]) == team)
+            .collect();
+        match roles_by_place(&players, frames) {
+            Some(team) => found.extend(team),
+            None => return roles_by_name(participants),
+        }
+    }
+    found
+}
+
+fn roles_by_place(team: &[&Value], frames: &[Value]) -> Option<Vec<(i64, &'static str)>> {
+    /// Minutes in which players are usually in their own lane.
+    const EARLY: std::ops::Range<usize> = 3..11;
+    /// Of those, how many somebody has to be there.
+    const ENOUGH: usize = 3;
+    let (junglers, lanes): (Vec<&Value>, Vec<&Value>) = team.iter().partition(|one| has_smite(one));
+    let ([jungler], [_, _, _, _]) = (junglers.as_slice(), lanes.as_slice()) else {
+        return None;
+    };
+    let seen: Vec<[usize; 3]> = lanes
+        .iter()
+        .map(|one| {
+            let mut seen = [0; 3];
+            for frame in frames.get(EARLY).unwrap_or_default() {
+                let players = frame["participantFrames"].as_object();
+                let place = players
+                    .into_iter()
+                    .flat_map(|players| players.values())
+                    .find(|player| player["participantId"] == one["participantId"])
+                    .and_then(|player| lane_at(&player["position"]));
+                if let Some(lane) = place {
+                    seen[lane] += 1;
+                }
+            }
+            seen
+        })
+        .collect();
+    // Who was in the top and the middle lane most. The other two share the bottom lane.
+    let (top, middle) = (0..4)
+        .flat_map(|top| (0..4).map(move |middle| (top, middle)))
+        .filter(|(top, middle)| top != middle)
+        .max_by_key(|&(top, middle)| {
+            (0..4)
+                .map(|at| match at {
+                    _ if at == top => seen[at][0],
+                    _ if at == middle => seen[at][1],
+                    _ => seen[at][2],
+                })
+                .sum::<usize>()
+        })?;
+    let mut bottom: Vec<usize> = (0..4).filter(|&at| at != top && at != middle).collect();
+    bottom.sort_by_key(|&at| std::cmp::Reverse(number(&lanes[at]["stats"]["totalMinionsKilled"])));
+    let clear = seen[top][0] >= ENOUGH
+        && seen[middle][1] >= ENOUGH
+        && bottom.iter().all(|&at| seen[at][2] >= ENOUGH);
+    let id = |one: &Value| number(&one["participantId"]);
+    clear.then(|| {
+        vec![
+            (id(jungler), "JUNGLE"),
+            (id(lanes[top]), "TOP"),
+            (id(lanes[middle]), "MIDDLE"),
+            (id(lanes[bottom[0]]), "BOTTOM"),
+            (id(lanes[bottom[1]]), "UTILITY"),
+        ]
+    })
+}
+
+/// League often calls the top lane "jungle" too, so Smite decides. Empty unless both teams have
+/// each role exactly once.
+fn roles_by_name(participants: &[Value]) -> HashMap<i64, &'static str> {
     let mut found = HashMap::new();
     for participant in participants {
         let place = &participant["timeline"];
-        let smite = [&participant["spell1Id"], &participant["spell2Id"]]
-            .iter()
-            .any(|spell| number(spell) == SMITE);
         let role = match (place["lane"].as_str(), place["role"].as_str()) {
-            _ if smite => "JUNGLE",
+            _ if has_smite(participant) => "JUNGLE",
             (_, Some("SUPPORT" | "DUO_SUPPORT")) => "UTILITY",
             (Some("TOP" | "JUNGLE"), _) => "TOP",
             (Some("MIDDLE" | "MID"), _) => "MIDDLE",
@@ -192,13 +284,52 @@ fn roles(participants: &[Value]) -> HashMap<i64, &'static str> {
     if complete { found } else { HashMap::new() }
 }
 
-/// What the match list lacks and only the full match tells: role, lane opponent and team totals.
-pub fn matchup(game: &Value, puuid: &str) -> Option<Value> {
+/// The totals of one player at a minute: CS and gold.
+fn totals_at(frames: &[Value], minute: usize, participant: i64) -> Option<(i64, i64)> {
+    let players = frames.get(minute)?["participantFrames"].as_object()?;
+    let one = players
+        .values()
+        .find(|one| number(&one["participantId"]) == participant)?;
+    let cs = number(&one["minionsKilled"]) + number(&one["jungleMinionsKilled"]);
+    Some((cs, number(&one["totalGold"])))
+}
+
+/// What the timeline tells about one player, small enough to keep for every match. `null` as long
+/// as League has no timeline.
+fn moments(game: &Value, frames: &[Value], me: i64, foe: Option<i64>) -> Value {
+    if frames.is_empty() {
+        return Value::Null;
+    }
+    // The last frame is the end of the game, not a whole minute.
+    let whole = usize::try_from(number(&game["gameDuration"]) / 60).unwrap_or(0);
+    let at = |minute: usize, who: Option<i64>| {
+        who.filter(|_| minute <= whole)
+            .and_then(|who| totals_at(frames, minute, who))
+    };
+    let deaths: Vec<i64> = frames
+        .iter()
+        .flat_map(|frame| list(&frame["events"]))
+        .filter(|event| event["type"] == "CHAMPION_KILL" && number(&event["victimId"]) == me)
+        .map(|event| number(&event["timestamp"]) / 1000)
+        .collect();
+    json!({
+        "cs10": at(10, Some(me)).map(|(cs, _)| cs),
+        "foe_cs10": at(10, foe).map(|(cs, _)| cs),
+        "gold15": at(15, Some(me)).map(|(_, gold)| gold),
+        "foe_gold15": at(15, foe).map(|(_, gold)| gold),
+        "deaths": deaths,
+    })
+}
+
+/// What the match list lacks and only the full match tells: role, lane opponent, team totals and
+/// a few moments. `timeline` may be missing.
+pub fn matchup(game: &Value, timeline: &Value, puuid: &str) -> Option<Value> {
+    let frames = list(&timeline["frames"]);
     let participants = game["participants"].as_array()?;
     let me = participants
         .iter()
         .find(|participant| identity(game, participant)["puuid"] == puuid)?;
-    let roles = roles(participants);
+    let roles = roles(participants, frames);
     let role = roles.get(&number(&me["participantId"]));
     let versus = participants.iter().find(|one| {
         role.is_some()
@@ -226,6 +357,9 @@ pub fn matchup(game: &Value, puuid: &str) -> Option<Value> {
         "versus": versus.map_or(0, |one| number(&one["championId"])),
         "team_kills": total("kills"),
         "team_damage": total("totalDamageDealtToChampions"),
+        "control": number(&me["stats"]["visionWardsBoughtInGame"]),
+        "moments": moments(game, frames, number(&me["participantId"]),
+            versus.map(|one| number(&one["participantId"]))),
     }))
 }
 
@@ -266,7 +400,8 @@ pub fn detail(game: &Value, timeline: &Value, puuid: &str) -> Option<Value> {
             .find(|participant| participant["participantId"] == *id)
             .map(|participant| number(&participant["teamId"]))
     };
-    let roles = roles(participants);
+    let frames = list(&timeline["frames"]);
+    let roles = roles(participants, frames);
     let mut mine = Value::Null;
     let mut teams = Vec::new();
     let mut ids: Vec<i64> = participants
@@ -334,7 +469,6 @@ pub fn detail(game: &Value, timeline: &Value, puuid: &str) -> Option<Value> {
     }
 
     let my_team = mine["team"].as_i64().unwrap_or(BLUE);
-    let frames = list(&timeline["frames"]);
     // How much gold my team was ahead, once a minute.
     let lead: Vec<i64> = frames
         .iter()
@@ -354,6 +488,9 @@ pub fn detail(game: &Value, timeline: &Value, puuid: &str) -> Option<Value> {
         .iter()
         .flat_map(|frame| list(&frame["events"]))
         .filter_map(|event| {
+            // Who took part. The page shows it only for the player whose match this is.
+            let mut who = list(&event["assistingParticipantIds"]).to_vec();
+            who.push(event["killerId"].clone());
             let (what, team) = match event["type"].as_str()? {
                 "ELITE_MONSTER_KILL" => (
                     monster(event["monsterType"].as_str()?, &event["monsterSubType"])?,
@@ -375,6 +512,7 @@ pub fn detail(game: &Value, timeline: &Value, puuid: &str) -> Option<Value> {
                 "at": number(&event["timestamp"]) / 1000,
                 "what": what,
                 "mine": team == my_team,
+                "who": who,
                 "x": number(&event["position"]["x"]),
                 "y": number(&event["position"]["y"]),
             }))
@@ -687,8 +825,8 @@ mod tests {
         assert_eq!(detail["lead"], json!([0, 600]));
         assert_eq!(
             detail["events"],
-            json!([{"at": 61, "what": "Infernal Drake", "mine": true, "x": 0, "y": 0},
-                   {"at": 70, "what": "Tower", "mine": false, "x": 0, "y": 0}])
+            json!([{"at": 61, "what": "Infernal Drake", "mine": true, "who": [2], "x": 0, "y": 0},
+                   {"at": 70, "what": "Tower", "mine": false, "who": [null], "x": 0, "y": 0}])
         );
     }
 
@@ -727,18 +865,75 @@ mod tests {
     #[test]
     fn finds_the_lane_opponent() {
         let mut game = full_game();
-        let top = matchup(&game, "p1").unwrap();
+        let none = Value::Null;
+        let top = matchup(&game, &none, "p1").unwrap();
         assert_eq!((&top["role"], &top["versus"]), (&json!("TOP"), &json!(26)));
         assert_eq!(top["team_kills"], 15);
-        assert_eq!(matchup(&game, "p7").unwrap()["role"], "JUNGLE");
+        assert_eq!(matchup(&game, &none, "p7").unwrap()["role"], "JUNGLE");
         // Without a jungler on one side, nobody's lane is certain.
         game["participants"][1]["spell2Id"] = json!(4);
-        let unsure = matchup(&game, "p3").unwrap();
+        let unsure = matchup(&game, &none, "p3").unwrap();
         assert_eq!(
             (&unsure["role"], &unsure["versus"]),
             (&json!(""), &json!(0))
         );
-        assert_eq!(matchup(&sample(), "me").unwrap()["role"], "");
+        assert_eq!(matchup(&sample(), &none, "me").unwrap()["role"], "");
+    }
+
+    #[test]
+    fn places_correct_the_lanes_and_give_the_moments() {
+        // League's words are wrong here: the top laners are "middle" and the supports have none.
+        let mut game = full_game();
+        let places = [
+            (1500, 11_000),
+            (7000, 5000),
+            (7400, 7400),
+            (12_500, 2000),
+            (12_000, 1900),
+        ];
+        for index in 0..10 {
+            let one = &mut game["participants"][index];
+            one["timeline"] = json!({"lane": "MIDDLE", "role": "SOLO"});
+            one["stats"]["totalMinionsKilled"] = json!(if index % 5 == 4 { 30 } else { 200 });
+        }
+        let frames: Vec<Value> = (0..=30)
+            .map(|minute| {
+                let players: serde_json::Map<String, Value> = (0..10)
+                    .map(|index| {
+                        let (x, y) = places[index % 5];
+                        let per = if index < 5 { 7 } else { 6 };
+                        (
+                            format!("{}", index + 1),
+                            json!({"participantId": index + 1,
+                            "minionsKilled": minute * per, "jungleMinionsKilled": 1,
+                            "totalGold": minute * per * 60, "position": {"x": x, "y": y}}),
+                        )
+                    })
+                    .collect();
+                json!({"participantFrames": players, "events": if minute == 4 {
+                    json!([{"type": "CHAMPION_KILL", "victimId": 1, "timestamp": 245_000},
+                           {"type": "CHAMPION_KILL", "victimId": 6, "timestamp": 246_000}])
+                } else { json!([]) }})
+            })
+            .collect();
+        let timeline = json!({"frames": frames});
+        let top = matchup(&game, &timeline, "p1").unwrap();
+        assert_eq!((&top["role"], &top["versus"]), (&json!("TOP"), &json!(26)));
+        assert_eq!(
+            top["moments"],
+            json!({"cs10": 71, "foe_cs10": 61, "gold15": 6300, "foe_gold15": 5400, "deaths": [245]})
+        );
+        assert_eq!(matchup(&game, &timeline, "p10").unwrap()["role"], "UTILITY");
+        assert_eq!(matchup(&game, &timeline, "p4").unwrap()["role"], "BOTTOM");
+        // A game that ended before the minute has no number for it.
+        game["gameDuration"] = json!(840);
+        let short = matchup(&game, &timeline, "p1").unwrap();
+        assert_eq!(short["moments"]["cs10"], 71);
+        assert_eq!(short["moments"]["gold15"], Value::Null);
+        assert_eq!(
+            matchup(&game, &Value::Null, "p1").unwrap()["moments"],
+            Value::Null
+        );
     }
 
     #[test]

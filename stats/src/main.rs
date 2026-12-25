@@ -11,7 +11,7 @@ use api::{Client, Stop};
 use count::{ARAM, Count, RANKED_SOLO, Verdict};
 use items::{HOWLING_ABYSS, Items, SUMMONERS_RIFT};
 use quiet::Quiet;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
@@ -68,6 +68,9 @@ const PAGE_TRIES: u32 = 60;
 /// The first result comes sooner, so that there is something to see.
 const FIRST_SAVE: u64 = 25;
 const HISTORY_SECONDS: u64 = 14 * 24 * 60 * 60;
+/// How many of the user's own matches Pinkpoint gets when it asks, and how many Riot tells at once.
+const OLDER: usize = 300;
+const OLDER_PAGE: usize = 100;
 
 #[derive(Debug, PartialEq, Eq)]
 struct Options {
@@ -120,6 +123,16 @@ fn plain(text: &str) -> bool {
         && text
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+/// A match such as `EUW1_123`, with its server and the region that serves it.
+fn place_of(id: &str) -> Option<(&str, &'static str, &'static str)> {
+    let (server, number) = id.split_once('_')?;
+    let (platform, region) = PLATFORMS
+        .into_iter()
+        .find(|(platform, _)| platform.eq_ignore_ascii_case(server))?;
+    number.parse::<u64>().ok()?;
+    Some((id, platform, region))
 }
 
 fn since_1970() -> Duration {
@@ -282,8 +295,69 @@ impl Run {
         self.saved = Instant::now();
     }
 
+    /// Answers Pinkpoint's question about older matches, if there is one.
+    fn older(&mut self) -> Result<(), Stop> {
+        let file = self.folder.join("history-wanted.json");
+        let Ok(text) = fs::read(&file) else {
+            return Ok(());
+        };
+        let wanted: Value = serde_json::from_slice(&text).unwrap_or_default();
+        let ids = self.older_matches(&wanted)?;
+        let found = json!({"wanted": wanted, "ids": ids});
+        // Without a file to answer in, the question stays for the next time.
+        if write(&self.folder.join("history-found.json"), &found).is_ok() {
+            let _ = fs::remove_file(file);
+        }
+        Ok(())
+    }
+
+    /// The numbers of up to `OLDER` matches of the player of one match, newest first. `None` if
+    /// Riot does not tell.
+    fn older_matches(&mut self, wanted: &Value) -> Result<Option<Vec<i64>>, Stop> {
+        let Some((id, platform, region)) = wanted["match"].as_str().and_then(place_of) else {
+            return Ok(None);
+        };
+        let path = format!("/lol/match/v5/matches/{id}");
+        let game = json_answer(self.client.riot(region, &path)?);
+        let players = game
+            .as_ref()
+            .and_then(|game| game["info"]["participants"].as_array());
+        let Some(puuid) = players
+            .into_iter()
+            .flatten()
+            .find(|one| one["championId"] == wanted["champion"] && one["teamId"] == wanted["team"])
+            .and_then(|one| one["puuid"].as_str())
+            .filter(|puuid| plain(puuid))
+        else {
+            return Ok(None);
+        };
+        let mut found = Vec::new();
+        for start in (0..OLDER).step_by(OLDER_PAGE) {
+            let path = format!(
+                "/lol/match/v5/matches/by-puuid/{puuid}/ids?start={start}&count={OLDER_PAGE}"
+            );
+            let Some(page) = json_answer(self.client.riot(region, &path)?) else {
+                return Ok(None);
+            };
+            let page = page.as_array().cloned().unwrap_or_default();
+            // Matches from another server cannot be opened in League.
+            found.extend(page.iter().filter_map(|id| {
+                let (server, number) = id.as_str()?.split_once('_')?;
+                number
+                    .parse::<i64>()
+                    .ok()
+                    .filter(|_| server.eq_ignore_ascii_case(platform))
+            }));
+            if page.len() < OLDER_PAGE {
+                break;
+            }
+        }
+        Ok(Some(found))
+    }
+
     /// `false` if the older matches of the same player are not worth asking for.
     fn one_match(&mut self, id: &str) -> Result<bool, Stop> {
+        self.older()?;
         let path = format!("/lol/match/v5/matches/{id}");
         let Some(game) = json_answer(self.client.riot(self.options.region, &path)?) else {
             return Ok(true);
@@ -371,6 +445,7 @@ impl Run {
         }
         loop {
             self.client.ready()?;
+            self.older()?;
             let (page, group) = self.count.place;
             let group = (group as usize).min(groups.len() - 1);
             let players = self.players(&groups[group])?;
@@ -544,6 +619,14 @@ mod tests {
             "now",
         ] {
             assert_eq!(parse(wrong), None, "{wrong}");
+        }
+    }
+
+    #[test]
+    fn finds_the_region_of_a_match() {
+        assert_eq!(place_of("EUW1_12"), Some(("EUW1_12", "euw1", "europe")));
+        for wrong in ["", "EUW1", "EUW1_", "EUW1_1/x", "MOON_1", "EUW1_1_2"] {
+            assert_eq!(place_of(wrong), None, "{wrong}");
         }
     }
 

@@ -1,6 +1,6 @@
 // The list of matches with the details of one beside it.
 
-import { app, main, small, h, api, picture, person, championName, queueName, count, clock, time, perMinute, ratio, kdaText, kda, wins, losses, tone, signed, day, counted, itemRow, select, scene, rankText, record, nothingYet } from "./core.js";
+import { app, main, small, h, api, tell, picture, person, championName, queueName, count, clock, time, perMinute, ratio, kdaText, kda, wins, losses, tone, signed, day, counted, itemRow, select, scene, rankText, record, nothingYet } from "./core.js";
 import { matchView } from "./match.js";
 
 let filters = { queue: "", champion: "", custom: false };
@@ -104,13 +104,50 @@ export function draw(tools) {
         all.some((game) => game.custom) && h("label", { className: "tick" }, h("input", {
           type: "checkbox", id: "custom", checked: filters.custom, onchange: (event) => set("custom")(event.target.checked),
         }), "Custom games")),
-      list);
+      list, !app.other && games.length > 0 && older(tools));
   // An open match stays as it is, with its place and its tab, while the list is drawn again.
   const open = document.getElementById("browse");
   if (open) open.querySelector(".list").replaceWith(listing);
   else main.replaceChildren(h("div", { id: "browse", className: "browse" }, listing, h("section", { className: "detail", "aria-label": "Match details", tabindex: "-1" })));
   setReading(reading);
   drawDetail(tools);
+}
+
+let counter = null;
+
+/** League lists only the last 20 matches. Riot knows more, for somebody with an own key. */
+function older(tools) {
+  const place = h("div", { className: "older" });
+  const fill = () => {
+    if (!counter) return;
+    const left = app.me.older;
+    const can = counter.running && app.me.state === "on";
+    const told = app.me.older_told;
+    const resting = app.me.older_resting;
+    const text = left ? app.me.state === "on" ? `Fetching older matches, ${left} to go. This stops while you play.` : `${count(left, "older match")} to go. Open League to get them.`
+      : counter.asked ? can ? "Asking Riot for older matches. This can take a few minutes." : "Riot is asked for older matches as soon as counting runs."
+      : resting ? `League did not send ${count(resting, "older match")}. Pinkpoint tries again within the hour.`
+      : told === false ? "Riot did not tell your older matches. Try again later."
+      : told ? "Riot was asked for your older matches, up to 300. The ones that League still opens are here."
+      : can ? "League lists only your last 20 matches. With your own key, Riot tells the older ones."
+      : "League lists only your last 20 matches. Pinkpoint keeps every match it has seen.";
+    place.replaceChildren(h("p", { id: "older-state", className: "quiet small", role: "status", tabindex: "-1" }, text),
+      can && !left && !counter.asked ? h("button", { id: "older", className: "button", onclick: async () => {
+        if (!await api("older", {})) return tell("This did not work. Try again");
+        await look();
+        document.getElementById("older-state")?.focus();
+        tools.refresh();
+      } }, told ? "Look again" : "Get older matches") : "");
+  };
+  const look = async () => {
+    counter = await api("counter");
+    fill();
+    // The list is only drawn again when the matches change.
+    if (counter?.asked) setTimeout(() => { if (place.isConnected) look(); }, 5000);
+  };
+  fill();
+  look();
+  return place;
 }
 
 /** Whose matches these are, if they are not the user's own. */
@@ -168,6 +205,9 @@ export async function load(id, puuid) {
   if (!details.has(key)) {
     const answer = await api(`match/${key}`);
     if (!answer) return null;
+    // League makes the timeline some time after the game. Without it, the match is asked for again.
+    const age = Date.now() - (person()?.matches?.find((game) => game.id === id)?.at || 0);
+    if (answer.lead.length < 2 && age < 3 * 3600000) return answer;
     details.set(key, answer);
   }
   return details.get(key);
@@ -186,7 +226,7 @@ async function drawDetail(given) {
     delete place.dataset.match;
     return void place.replaceChildren();
   }
-  const shows = JSON.stringify([line.id, line.lp, line.build, person().puuid]);
+  const shows = JSON.stringify([line.id, line.lp, line.build, Boolean(line.moments), person().puuid]);
   if (place.dataset.shown === shows) return;
   const mine = ++asked;
   const back = h("button", { className: "button back", onclick: closeDetail }, "Back to matches");

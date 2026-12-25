@@ -68,5 +68,9 @@ In `%LOCALAPPDATA%\Pinkpoint`:
   through the player list the run is. Rare rune and item combinations are dropped,
   but it can still grow to tens of megabytes.
 
-None of them contains player names, account ids or anything else about players. Arena and augments
+- `history-wanted.json` and `history-found.json`: only while you get your own older matches in
+  Pinkpoint, after a click. The question has one of your matches and your account id, which stays on
+  this computer. The answer has the numbers of up to 300 of your matches. Pinkpoint then deletes it.
+
+The statistics contain no player names, account ids or anything else about players. Arena and augments
 are not counted.

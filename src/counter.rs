@@ -47,6 +47,28 @@ fn status() -> Value {
         .unwrap_or_default()
 }
 
+/// Asks for the numbers of older matches of the account that played in `known`. The program does it
+/// between its own requests, because Riot's limit is for both together.
+pub fn ask_older(known: &Value) -> Option<()> {
+    let folder = shell::data_folder()?;
+    let file = folder.join("history-wanted.json");
+    let new = file.with_extension("new");
+    fs::write(&new, known.to_string()).ok()?;
+    fs::rename(new, file).ok()?;
+    Some(())
+}
+
+/// The answer: whose matches they are, and their numbers unless Riot did not tell.
+pub fn take_older() -> Option<(String, Option<Vec<i64>>)> {
+    let file = shell::data_folder()?.join("history-found.json");
+    let text = fs::read(&file).ok()?;
+    fs::remove_file(&file).ok()?;
+    let found: Value = serde_json::from_slice(&text).ok()?;
+    let ids = found["ids"].as_array();
+    let ids = ids.map(|ids| ids.iter().filter_map(Value::as_i64).collect());
+    Some((found["wanted"]["account"].as_str()?.to_owned(), ids))
+}
+
 /// Another key is needed before it makes sense to try again.
 fn is_refused() -> bool {
     let status = status();
@@ -123,6 +145,12 @@ pub fn set(wanted: bool) {
 /// For the window.
 pub fn describe() -> Value {
     let running = is_running();
+    // Until the answer has been taken in, too.
+    let asked = shell::data_folder().is_some_and(|folder| {
+        ["history-wanted.json", "history-found.json"]
+            .iter()
+            .any(|name| folder.join(name).exists())
+    });
     let state = status()["state"].clone();
     let shown = running || is_refused() || state == "failed";
     json!({
@@ -130,6 +158,7 @@ pub fn describe() -> Value {
         "key": key_saved().is_some(),
         "wanted": WANTED.load(Ordering::SeqCst),
         "running": running,
+        "asked": asked,
         "state": if shown { state } else { Value::Null },
     })
 }
