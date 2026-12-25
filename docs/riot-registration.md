@@ -28,6 +28,10 @@ There are two products, because Riot wants one registration per project and does
 >
 > It has no ads, no account, no server and no payments. All data stays on the player's PC. It does not use a Riot API key. It reads the League Client API and the Live Client Data API on the same PC. It does not read the game's memory, inject code or change game files.
 >
+> After a click on a player in a finished match it shows the rank and recent matches of that player, as far as the client shows them. A button opens the page of the player's champion and lane opponent on Lolalytics in the browser.
+>
+> The download contains no win rates. A separate program in the repository can count them from ranked matches with a user's own personal key, and the app shows that file if it is on the PC. Augments and Arena items are not counted.
+>
 > It changes something in the client only after a click: runes, summoner spells, item sets, a bench swap in ARAM, and the answer to a found match. It never picks, bans or accepts by itself. It does not show names that League hides.
 >
 > The panels in the game show the player's own CS, KDA and gold beside their own average, the skill order, item set and notes that the player chose before the game, and when Dragon and Baron appear. Those times are counted from kills that the game announces to everyone. It shows no enemy cooldowns.
@@ -39,8 +43,8 @@ There are two products, because Riot wants one registration per project and does
 | `GET /lol-gameflow/v1/gameflow-phase`, `/session` | What to show: lobby, champion select, game or result |
 | `GET /lol-summoner/v1/current-summoner` | Name and icon of the player |
 | `GET /lol-summoner/v2/summoners/puuid/{puuid}` | Names in the player's own lobby, and a player from a finished match after a click |
-| `GET /lol-ranked/v1/current-ranked-stats`, `/ranked-stats/{puuid}`, `/current-lp-change-notification` | Rank and LP over time |
-| `GET /lol-match-history/v1/products/lol/{puuid}/matches`, `/games/{id}`, `/game-timelines/{id}` | Match list and details |
+| `GET /lol-ranked/v1/current-ranked-stats`, `/ranked-stats/{puuid}`, `/current-lp-change-notification` | Rank and LP over time, and the rank of a player from a finished match after a click |
+| `GET /lol-match-history/v1/products/lol/{puuid}/matches`, `/games/{id}`, `/game-timelines/{id}` | Match list and details of the player, and of a player from a finished match after a click |
 | `GET /lol-champion-mastery/v1/local-player/champion-mastery` | Mastery of the player |
 | `GET /lol-lobby/v2/lobby` | Who is in the lobby |
 | `GET /lol-matchmaking/v1/ready-check`, `POST .../accept`, `POST .../decline` | Shows a found match, and answers after a click |
@@ -71,7 +75,7 @@ Pinkpoint does none of these four today.
 
 **Description**
 
-> A private program that counts win rates of champions, runes, items and matchups from ranked matches, for the developer and a few friends. It uses the ranked lists and match data of the Riot API within the limits of a personal key. It stores only totals and no player data. The result is not published, and the public Pinkpoint app contains no win rates and no key.
+> A private program that counts win rates of champions, runes, items and matchups from ranked matches, for the developer and a few friends. It uses the ranked lists and match data of the Riot API within the limits of a personal key. It stores only totals and no player data. The result is not published. Its source code is public, and anybody else who runs it needs their own key. The Pinkpoint app contains no win rates and no key, and only shows the file that this program made on the same PC.
 
 ## After sending
 

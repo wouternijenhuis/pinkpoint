@@ -5,6 +5,7 @@ use crate::lcu::{Client, Lcu};
 use crate::panel::Item;
 use crate::picture::{self, Picture};
 use crate::shell;
+use pinkpoint::itemsets;
 use pinkpoint::league::{self, Game, Pick, RunePage, SaveTo, Watched};
 use pinkpoint::plans::Plans;
 use pinkpoint::profile;
@@ -13,7 +14,7 @@ use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
@@ -229,7 +230,10 @@ struct League {
     /// Read once per game, because these come from disk.
     known: Option<Known>,
     /// Items that were asked for in this game. `None` if there is no picture.
-    pictures: HashMap<i64, Option<Picture>>,
+    /// Without a picture it has the time of the last try.
+    pictures: HashMap<i64, Result<Picture, Instant>>,
+    /// The champion whose item set is up to date.
+    set_of: i64,
 }
 
 struct Known {
@@ -255,6 +259,7 @@ impl League {
             plans,
             known: None,
             pictures: HashMap::new(),
+            set_of: 0,
         }
     }
 
@@ -360,6 +365,10 @@ impl League {
         let session = self.lcu.get("/lol-champ-select/v1/session")?;
         let board = league::draft(&session);
         let id = league::pick(&session).map_or(0, |pick| pick.champion);
+        if id > 0 && self.set_of != id {
+            self.set_of = id;
+            self.prepare_items(id);
+        }
         // Without an answer about runes, the teams are still worth showing.
         let known = self.find_runes(&session).is_some();
         Some(View::Draft {
@@ -376,6 +385,23 @@ impl League {
                 .map(|alias| league::lolalytics_url(&alias, None)),
             board,
         })
+    }
+
+    /// The client can close during the game, so the chosen items are fetched before it.
+    fn prepare_items(&self, champion: i64) -> Option<()> {
+        let id = self.lcu.account()?["summonerId"].as_u64()?;
+        let sets = self
+            .lcu
+            .get(&format!("/lol-item-sets/v1/item-sets/{id}/sets"))?;
+        let build = {
+            let mut plans = self.plans.lock().unwrap_or_else(PoisonError::into_inner);
+            plans.follow(&itemsets::describe(&sets));
+            plans.build(champion)
+        };
+        for id in build.into_iter().flat_map(|(_, ids)| ids) {
+            self.assets.picture("item", u32::try_from(id).ok()?)?;
+        }
+        Some(())
     }
 
     fn find_runes(&mut self, session: &Value) -> Option<()> {
@@ -463,16 +489,26 @@ impl League {
             }
             (plans.order(id), plans.build(id), notes)
         };
-        let mut item = |id: i64| Item {
-            picture: self
-                .pictures
-                .entry(id)
-                .or_insert_with(|| {
-                    let file = self.assets.picture("item", u32::try_from(id).ok()?)?;
-                    picture::decode(&file)
-                })
-                .clone(),
-            owned: game.items.contains(&id),
+        // One failure per round, so a client that hangs does not hold up the other panels.
+        let mut failed = false;
+        let mut item = |id: i64| {
+            let wait = match self.pictures.get(&id) {
+                Some(Ok(_)) => true,
+                Some(Err(tried)) => tried.elapsed() < Duration::from_secs(30),
+                None => false,
+            };
+            if !wait && !failed {
+                let file = u32::try_from(id)
+                    .ok()
+                    .and_then(|id| self.assets.picture("item", id));
+                let picture = file.and_then(|file| picture::decode(&file));
+                failed = picture.is_none();
+                self.pictures.insert(id, picture.ok_or_else(Instant::now));
+            }
+            Item {
+                picture: self.pictures.get(&id).and_then(|one| one.clone().ok()),
+                owned: league::owns(&game.items, id),
+            }
         };
         let build = build
             .into_iter()

@@ -5,7 +5,7 @@ import { chart } from "./chart.js";
 import { statistics, loadStatistics, enough, howTo, source } from "./tiers.js";
 import { recentRow } from "./matches.js";
 import { startSet } from "./builds.js";
-import { planFor } from "./plan.js";
+import { planFor, swap, choosing } from "./plan.js";
 
 let search = "";
 let role = "";
@@ -62,13 +62,15 @@ function asTable(list, render) {
 async function one(tools, id, part = "you") {
   const here = location.hash;
   const [champion] = await Promise.all([once(`champion/${id}`), loadStatistics()]);
-  if (location.hash !== here) return;
+  if (location.hash !== here || (part === "plan" && choosing())) return;
+  const kept = document.activeElement?.id;
   const games = counted(person()?.matches || []).filter((game) => game.champion === id);
   const views = { you: () => mine(id, games), builds: () => builds(id), abilities: () => abilities(champion), plan: () => planFor(id) };
   const body = views[part] || views.you;
-  main.replaceChildren(h("div", { className: "page" }, scene(id, "part-of", h("a", { className: "link", href: "#champions" }, "All champions"), h("div", null, h("h1", { className: "giant" }, championName(id)), h("p", { className: "big" }, champion?.title || "")),
+  swap(main, h("div", { className: "page" }, scene(id, "part-of", h("a", { className: "link", href: "#champions" }, "All champions"), h("div", null, h("h1", { className: "giant" }, championName(id)), h("p", { className: "big" }, champion?.title || "")),
   games.length > 0 && h("p", null, h("b", null, `${rate(wins(games), games.length)} won`), ` · ${kdaText(kda(games))} · ${count(games.length, "match")}`)),
   tabs("champion", [["you", app.other ? app.other.name : "You"], ["builds", "Builds and counters"], ["abilities", "Abilities"], ["plan", "For the game"]], views[part] ? part : "you", (to) => { location.hash = `#champions/${id}/${to}`; }), tabPanel("champion", views[part] ? part : "you", body())));
+  if (kept && kept !== "main" && document.activeElement?.id !== kept) document.getElementById(kept)?.focus({ preventScroll: true });
   if (document.activeElement === document.body) document.getElementById(`tab-champion-${part}`)?.focus({ preventScroll: true });
 }
 

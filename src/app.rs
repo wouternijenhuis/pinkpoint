@@ -632,7 +632,7 @@ fn command(window: HWND, id: usize) {
             let (hotkey, key) = ((id - tray::ID_HOTKEY) / 256, (id % 256) as u8);
             if hotkey < Hotkey::ALL.len() {
                 let key = Some(char::from(key)).filter(|&key| usable_key(key));
-                change_config(|config| config.hotkeys[hotkey] = key);
+                change_config(|config| config.set_hotkey(hotkey, key));
                 update_panels();
             }
         }

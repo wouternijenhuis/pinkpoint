@@ -84,7 +84,7 @@ export async function draw(tools, known) {
   const key = (name, label) => {
     const id = `hotkey_${name}`;
     return h("div", { className: "setting" }, h("span", null, h("span", { className: "strong" }, label), settings[`taken_${name}`] && h("span", { className: "small", role: "alert" }, h("br"), `Another program uses Ctrl+Alt+${settings[id]}. Choose another key.`)),
-      select(id, label, [["", "No key"], ...KEYS.map((one) => [one, `Ctrl+Alt+${one}`])], settings[id], (value) => change(id, value)));
+      select(id, label, [["", "No key"], ...KEYS.filter((one) => one !== settings[`hotkey_${name === "panels" ? "notes" : "panels"}`]).map((one) => [one, `Ctrl+Alt+${one}`])], settings[id], (value) => change(id, value)));
   };
   main.replaceChildren(h("div", { className: "page plain settings" }, h("h1", null, "Settings"),
     updates(settings, toggle, tools),

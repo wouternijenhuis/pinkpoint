@@ -2,7 +2,8 @@
 //! it is chosen by hand and stays the same during a game.
 
 use serde_json::{Value, json};
-use std::fs;
+use std::fs::{self, File};
+use std::io::{ErrorKind, Write};
 use std::path::PathBuf;
 
 const JAYCE: i64 = 126;
@@ -37,24 +38,47 @@ pub fn skill_order(champion: i64, start: &str, max: &str) -> Option<String> {
 pub struct Plans {
     file: Option<PathBuf>,
     data: Value,
+    loaded: bool,
 }
 
 impl Plans {
     pub fn open(file: Option<PathBuf>) -> Self {
-        let text = file.as_ref().and_then(|file| fs::read(file).ok());
-        let read = text.as_deref().and_then(|text| {
-            serde_json::from_slice::<Value>(text)
-                .ok()
-                .filter(Value::is_object)
-        });
-        if let (Some(file), Some(_), None) = (&file, &text, &read) {
-            // Kept aside, because it may still be repaired by hand.
-            let _ = fs::rename(file, file.with_extension("damaged"));
-        }
-        Self {
+        let mut plans = Self {
             file,
-            data: read.unwrap_or_else(|| json!({})),
+            data: json!({}),
+            loaded: false,
+        };
+        plans.load();
+        plans
+    }
+
+    /// `false` while the file exists but cannot be read, for example because a virus scanner holds
+    /// it. Nothing may be saved then, because that would replace everything in it.
+    fn load(&mut self) -> bool {
+        if self.loaded {
+            return true;
         }
+        let Some(file) = &self.file else {
+            return false;
+        };
+        self.loaded = match fs::read(file) {
+            Ok(text) => match serde_json::from_slice::<Value>(&text) {
+                Ok(data) if data.is_object() => {
+                    self.data = data;
+                    true
+                }
+                // Kept aside, because it may still be repaired by hand.
+                _ => (0..100)
+                    .map(|number| match number {
+                        0 => file.with_extension("damaged"),
+                        _ => file.with_extension(format!("damaged{number}")),
+                    })
+                    .find(|aside| !aside.exists())
+                    .is_some_and(|aside| fs::rename(file, aside).is_ok()),
+            },
+            Err(error) => error.kind() == ErrorKind::NotFound,
+        };
+        self.loaded
     }
 
     /// For the window. A champion without choices has an empty plan.
@@ -96,7 +120,7 @@ impl Plans {
 
     /// Takes over the parts that `change` has. `None` if a part is not usable or was not saved.
     pub fn change(&mut self, champion: i64, change: &Value) -> Option<()> {
-        if champion <= 0 {
+        if champion <= 0 || !self.load() {
             return None;
         }
         let mut plan = self.plan(champion);
@@ -145,6 +169,9 @@ impl Plans {
     /// Item sets can change after they were chosen. Sets that are not in `sets` stay as they were,
     /// because they can belong to another account.
     pub fn follow(&mut self, sets: &Value) {
+        if !self.load() {
+            return;
+        }
         let sets = sets.as_array().map_or(&[][..], Vec::as_slice);
         let mut changed = false;
         for plan in self.data.as_object_mut().into_iter().flatten() {
@@ -167,7 +194,10 @@ impl Plans {
         let file = self.file.as_ref()?;
         let copy = file.with_extension("new");
         fs::create_dir_all(file.parent()?).ok()?;
-        fs::write(&copy, self.data.to_string()).ok()?;
+        let mut written = File::create(&copy).ok()?;
+        written.write_all(self.data.to_string().as_bytes()).ok()?;
+        written.sync_all().ok()?;
+        drop(written);
         fs::rename(&copy, file).ok()
     }
 }
@@ -262,6 +292,21 @@ mod tests {
         fs::write(file.as_ref().unwrap(), "broken").unwrap();
         assert_eq!(Plans::open(file).plan(54), json!({"order": null}));
         assert!(folder.join("plans.damaged").exists());
+
+        // A file that cannot be read is not an empty file.
+        let locked = folder.join("locked.json");
+        fs::create_dir_all(&locked).unwrap();
+        let mut plans = Plans::open(Some(locked.clone()));
+        let note = json!({"enemy": 0, "note": "New"});
+        assert!(plans.change(54, &note).is_none());
+        fs::remove_dir(&locked).unwrap();
+        fs::write(&locked, r#"{"17": {"notes": {"0": "Old"}}}"#).unwrap();
+        plans.change(54, &note).unwrap();
+        let plans = Plans::open(Some(locked));
+        assert_eq!(
+            (plans.note(17, 0), plans.note(54, 0)),
+            (Some("Old"), Some("New"))
+        );
         fs::remove_dir_all(folder).unwrap();
     }
 }

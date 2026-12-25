@@ -7,22 +7,63 @@ const UDYR = 77;
 const LONGEST = 600;
 
 let sets = null;
-/** The editor on screen. It stays the same element while champion select changes around it. */
+/** The editor on screen. It stays the same element while the page around it changes. */
 let editor = null;
+/** Notes that are not saved yet, by champion and opponent. They outlive the editor. */
+const unsaved = new Map();
+/** One request at a time, so an old answer never replaces a newer choice. */
+let line = Promise.resolve();
+let waiting = 0;
 
-/** The editor for a champion. `enemies` are offered first in the list of opponents. */
-export function planFor(champion, enemies = []) {
-  if (editor?.champion !== champion) {
-    editor?.save();
-    editor = make(champion);
-  }
-  editor.offer(enemies);
-  return editor.place;
+const send = (champion, what) => {
+  const answer = line.then(() => api(`plan/${champion}`, what));
+  line = answer.catch(() => null);
+  return line;
+};
+
+/** What could not be saved stays in the list, and is tried again. */
+async function save() {
+  clearTimeout(waiting);
+  let failed = false;
+  await Promise.all([...unsaved].map(async ([key, note]) => {
+    const [champion, enemy] = key.split("/").map(Number);
+    const answer = await send(champion, { enemy, note });
+    if (!answer) failed = true;
+    else {
+      if (unsaved.get(key) === note) unsaved.delete(key);
+      if (editor?.champion === champion) editor.saved(answer);
+    }
+  }));
+  if (!failed) return;
+  tell("Your note is not saved yet. Pinkpoint tries again");
+  clearTimeout(waiting);
+  waiting = setTimeout(save, 3000);
 }
 
-/** Other pages change item sets, so the next editor asks for them again. */
+/** A place for the editor of a champion. `enemies` are offered first in the list of opponents. */
+export function planFor(champion, enemies = []) {
+  if (editor?.champion !== champion) editor = make(champion);
+  else editor.again();
+  editor.offer(enemies);
+  return h("div", { "data-plan": true });
+}
+
+/** Shows `fresh` as the page. The editor moves along without losing the focus or half a character. */
+export function swap(main, fresh) {
+  const old = [...main.childNodes];
+  main.append(fresh);
+  const slot = fresh.querySelector("[data-plan]");
+  if (slot && editor.place.isConnected && slot.moveBefore) slot.moveBefore(editor.place, null);
+  else slot?.append(editor.place);
+  for (const one of old) one.remove();
+}
+
+/** A redraw would close an open list. */
+export const choosing = () => CSS.supports("selector(select:open)") && Boolean(document.querySelector(".plan select:open"));
+
+/** Item sets and opponents can be different the next time, so then there is a new editor. */
 export function leavePlan() {
-  editor?.save();
+  save();
   editor = null;
   sets = null;
 }
@@ -32,27 +73,19 @@ function make(champion) {
   let plan = null;
   let enemy = 0;
   let enemies = [];
-  let unsaved = null;
-  let waiting = 0;
-  let line = Promise.resolve();
+  let busy = false;
+  let shown = false;
 
-  /** One at a time, so an old answer never replaces a newer choice. */
-  const change = (what, keep) => {
-    line = line.then(async () => {
-      const answer = await api(`plan/${champion}`, what);
-      if (!answer) return tell("This did not save. Try again");
+  const change = async (what) => {
+    const answer = await send(champion, what);
+    if (answer) {
       plan = answer;
       say("Saved");
-      if (!keep) draw();
-    });
-    return line;
+    } else tell("This did not save. Try again");
+    draw();
   };
-  const save = () => {
-    clearTimeout(waiting);
-    const note = unsaved;
-    unsaved = null;
-    return note ? change(note, true) : line;
-  };
+  const key = () => `${champion}/${enemy}`;
+  const noteNow = () => unsaved.get(key()) ?? plan.notes?.[enemy] ?? "";
 
   const order = () => {
     if (champion === UDYR) return h("p", { className: "quiet" }, "Udyr has no ultimate, so there is no skill order for him yet.");
@@ -77,23 +110,26 @@ function make(champion) {
   };
 
   const box = h("textarea", { id: "plan-note", rows: 4, maxlength: LONGEST, "aria-label": "Note", placeholder: "What do you want to remember?", oninput: () => {
-    unsaved = { enemy, note: box.value };
+    unsaved.set(key(), box.value);
     clearTimeout(waiting);
-    waiting = setTimeout(save, 400);
-  }, onchange: () => save() });
+    waiting = setTimeout(save, 100);
+  }, onchange: save });
   const against = h("div");
+  const label = (id) => `${championName(id)}${plan.notes?.[id] ? " (has a note)" : ""}`;
   const drawAgainst = () => {
-    const noted = Object.keys(plan?.notes || {}).map(Number).filter(Boolean);
-    const first = [...new Set([...enemies, ...noted, enemy].filter(Boolean))];
+    const first = [...new Set([...enemies, ...Object.keys(plan.notes || {}).map(Number), enemy].filter(Boolean))];
     const rest = champions().map((one) => one.id).filter((id) => !first.includes(id));
-    const mark = (id) => `${championName(id)}${noted.includes(id) ? " (has a note)" : ""}`;
-    against.replaceChildren(select("plan-enemy", "Note about", [["0", "Against everybody"], ...[...first, ...rest].map((id) => [id, mark(id)])], enemy, async (value) => {
-      await save();
+    against.replaceChildren(select("plan-enemy", "Note about", [["0", "Against everybody"], ...[...first, ...rest].map((id) => [id, label(id)])], enemy, (value) => {
       enemy = Number(value);
-      box.value = plan.notes?.[enemy] || "";
-      drawAgainst();
-      document.getElementById("plan-enemy")?.focus();
+      box.value = noteNow();
     }));
+  };
+  /** Changes only the texts, so the list keeps the focus and what was typed to search in it. */
+  const mark = () => {
+    for (const option of against.querySelectorAll("option")) {
+      const id = Number(option.value);
+      if (id && option.text !== label(id)) option.text = label(id);
+    }
   };
 
   const top = h("div", { className: "plan-parts" });
@@ -104,22 +140,37 @@ function make(champion) {
   };
 
   const load = async () => {
-    const [known, own] = await Promise.all([api(`plan/${champion}`), sets || api("itemsets")]);
-    sets = own || null;
-    if (!known) return void place.replaceChildren(h("h2", null, "For this game"), h("p", null, "Your choices did not load."), h("button", { id: "plan-again", className: "button", onclick: load }, "Try again"));
-    plan = known;
-    box.value = plan.notes?.[enemy] || "";
+    if (busy) return;
+    busy = true;
+    // Asking for the sets also brings the chosen one up to date, so that goes first.
+    sets = sets || await api("itemsets");
+    const answer = await send(champion);
+    busy = false;
+    if (!answer) return void place.replaceChildren(h("h2", null, "For this game"), h("p", null, "Your choices did not load."), h("button", { id: "plan-again", className: "button", onclick: load }, "Try again"));
+    plan = answer;
     draw();
+    if (shown) return;
+    shown = true;
+    box.value = noteNow();
     drawAgainst();
     place.replaceChildren(h("h2", null, "For this game"), h("p", { className: "quiet small" }, `The small panels show this each time you play ${championName(champion)}. It saves by itself.`), top,
       h("div", { className: "stack" }, h("h3", null, "Notes"), against, box));
   };
   load();
 
-  return { champion, place, save, offer: (list) => {
-    if (String(list) === String(enemies)) return;
-    enemies = list;
-    // An open list would close when it is replaced.
-    if (plan && document.activeElement?.id !== "plan-enemy") drawAgainst();
-  } };
+  return {
+    champion,
+    place,
+    saved: (answer) => {
+      plan = answer;
+      mark();
+    },
+    /** League can be opened later than this page. */
+    again: () => { if (plan && !sets && app.me?.state === "on") load(); },
+    offer: (list) => {
+      if (String(list) === String(enemies)) return;
+      enemies = list;
+      if (plan && document.activeElement?.id !== "plan-enemy") drawAgainst();
+    },
+  };
 }

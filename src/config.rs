@@ -203,9 +203,10 @@ impl Config {
                 key if key.starts_with("hotkey.") => {
                     if let Some(index) = Hotkey::ALL.iter().position(|k| k.name() == &key[7..]) {
                         let mut letters = value.chars();
-                        config.hotkeys[index] = letters
+                        let key = letters
                             .next()
                             .filter(|&key| usable_key(key) && letters.next().is_none());
+                        config.set_hotkey(index, key);
                     }
                 }
                 "game" if !value.is_empty() && !config.has_game(value) => {
@@ -242,6 +243,16 @@ impl Config {
             text.push_str(&format!("game={game}\n"));
         }
         text
+    }
+
+    /// A key does one thing, so another action loses it.
+    pub fn set_hotkey(&mut self, index: usize, key: Option<char>) {
+        for other in &mut self.hotkeys {
+            if *other == key {
+                *other = None;
+            }
+        }
+        self.hotkeys[index] = key;
     }
 
     pub fn panel(&self, panel: Panel) -> PanelChoice {
@@ -311,6 +322,10 @@ mod tests {
         assert_eq!(config.panel(Panel::Timers).place, Some((1000, 0)));
         assert_eq!(config.panel(Panel::Notes), PanelChoice::default());
         assert_eq!(config.hotkeys, [Some('H'), None]);
+        let twice = Config::parse("hotkey.panels=N\nhotkey.notes=N\n");
+        assert_eq!(twice.hotkeys, [None, Some('N')]);
+        let swapped = Config::parse("hotkey.panels=N\nhotkey.notes=H\n");
+        assert_eq!(swapped.hotkeys, [Some('N'), Some('H')]);
         assert!(config.enabled && config.updates && !config.companion && config.games.is_empty());
     }
 }

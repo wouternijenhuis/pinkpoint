@@ -5,7 +5,7 @@ import { homeView } from "./home.js";
 import { load } from "./matches.js";
 import { matchView } from "./match.js";
 import { statistics, enough } from "./tiers.js";
-import { planFor } from "./plan.js";
+import { planFor, leavePlan, swap, choosing } from "./plan.js";
 
 const OVER = ["WaitingForStats", "PreEndOfGame", "EndOfGame"];
 let before = "";
@@ -43,18 +43,18 @@ export function draw(tools) {
   update = null;
   const now = JSON.stringify([live?.kind, live?.kind === "draft" ? { ...live, board: { ...live.board, left: 0 } } : kindOf(live) === "over" ? "over" : live, app.me?.state, app.me?.matches?.[0]?.id, app.me?.matches?.[0]?.lp, Object.keys(app.catalog).length]);
   if (now === before && main.querySelector("[data-now]")) return;
-  // Redrawing would close a list that the user is choosing from.
-  if (CSS.supports("selector(select:open)") && main.querySelector(".plan select:open")) return;
   const changed = main.dataset.moment !== kindOf(live);
+  if (changed) leavePlan();
+  else if (choosing()) return;
   main.dataset.moment = kindOf(live);
   before = now;
   const kept = document.activeElement?.id;
   const scroll = main.scrollTop;
   const place = h("div", { "data-now": true, className: changed ? "arrive" : "" });
   place.append(...[view(live, tools)].flat().filter(Boolean));
-  main.replaceChildren(place);
+  swap(main, place);
   if (!changed) main.scrollTop = scroll;
-  if (kept && kept !== "main") document.getElementById(kept)?.focus({ preventScroll: true });
+  if (kept && kept !== "main" && document.activeElement?.id !== kept) document.getElementById(kept)?.focus({ preventScroll: true });
 }
 
 function kindOf(live) {

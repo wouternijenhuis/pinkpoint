@@ -571,6 +571,20 @@ fn objective_times(events: &[Value], players: &[Value]) -> [(&'static str, f64);
     [(dragon, dragon_at), ("Baron", baron_at)]
 }
 
+/// Some items get another number once they are complete. They still count as the item in the set.
+pub fn owns(items: &[i64], wanted: i64) -> bool {
+    items.iter().any(|&item| {
+        let first = match item {
+            3040 => 3003,
+            3042 => 3004,
+            3121 => 3119,
+            3866 | 3867 | 3869 | 3870 | 3871 | 3876 | 3877 => 3865,
+            _ => item,
+        };
+        item == wanted || first == wanted
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -851,5 +865,11 @@ mod tests {
             game(&json!({"riotId": ""}), &json!([]), &error, &error, |_| None),
             None
         );
+    }
+
+    #[test]
+    fn complete_items_count_as_the_chosen_one() {
+        assert!(owns(&[3042], 3004) && owns(&[3042], 3042) && owns(&[3867], 3865));
+        assert!(!owns(&[3004], 3042) && !owns(&[], 3004));
     }
 }
