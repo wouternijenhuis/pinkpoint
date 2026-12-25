@@ -7,17 +7,25 @@ description = "Tiny Windows app that makes your mouse cursor big and pink (or ye
 repository = "https://github.com/wouternijenhuis/pinkpoint"
 publish = false
 
+[dependencies]
+serde_json = "1"
+
 [target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+# Only for WebView2, which has no plain C interface.
+windows = { version = "0.62", features = ["Win32_System_Com", "Win32_UI_Shell"] }
 windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
+    "Win32_Networking_WinHttp",
     "Win32_Security",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_LibraryLoader",
     "Win32_System_Registry",
     "Win32_System_Threading",
     "Win32_UI_Accessibility",
+    "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Magnification",
     "Win32_UI_Shell",
@@ -32,7 +40,7 @@ winresource = "0.1"
 resvg = { version = "0.51", default-features = false }
 
 [target.'cfg(windows)'.dev-dependencies]
-windows-sys = { version = "0.101", features = ["Win32_System_Threading"] }
+windows-sys = { version = "0.101", features = ["Win32_Storage_Xps", "Win32_System_Threading"] }
 
 [profile.release]
 opt-level = "s"

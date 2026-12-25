@@ -7,13 +7,14 @@ use std::ptr::null;
 use windows_sys::Win32::Foundation::{HWND, POINT};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
+    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+    Shell_NotifyIconW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, GetSystemMetrics, IMAGE_ICON,
     LR_SHARED, LoadImageW, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, PostMessageW,
-    SM_CXSMICON, SM_CYSMICON, SetForegroundWindow, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP,
-    WM_NULL,
+    SM_CXSMICON, SM_CYSMICON, SetForegroundWindow, SetMenuDefaultItem, TPM_RIGHTBUTTON,
+    TrackPopupMenu, WM_APP, WM_NULL,
 };
 
 pub const WM_TRAY: u32 = WM_APP + 1;
@@ -22,8 +23,16 @@ pub const ID_ENABLED: usize = 1;
 pub const ID_GAME: usize = 2;
 pub const ID_AUTOSTART: usize = 3;
 pub const ID_EXIT: usize = 4;
+pub const ID_COMPANION: usize = 5;
+pub const ID_LOLALYTICS: usize = 6;
+pub const ID_OPEN: usize = 7;
 pub const ID_COLOUR: usize = 10;
 pub const ID_SHAPE: usize = 20;
+/// These four are only in the window, not in the menu.
+pub const ID_PANEL: usize = 30;
+pub const ID_MOVE_PANELS: usize = 40;
+pub const ID_PANELS_STAY: usize = 41;
+pub const ID_PANELS_BACK: usize = 42;
 
 fn icon_data(window: HWND) -> NOTIFYICONDATAW {
     NOTIFYICONDATAW {
@@ -55,13 +64,31 @@ pub fn add(window: HWND) {
     }
 }
 
+/// Shows a Windows notification from our icon.
+pub fn notify(window: HWND, title: &str, text: &str) {
+    let mut data = icon_data(window);
+    data.uFlags = NIF_INFO;
+    // Both fields start out as zeros, so leaving the last one alone ends the text.
+    let copy = |field: &mut [u16], text: &str| {
+        let room = field.len() - 1;
+        for (to, from) in field[..room].iter_mut().zip(text.encode_utf16()) {
+            *to = from;
+        }
+    };
+    copy(&mut data.szInfoTitle, title);
+    copy(&mut data.szInfo, text);
+    // SAFETY: `data` outlives the call.
+    unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
+}
+
 pub fn remove(window: HWND) {
     // SAFETY: `data` outlives the call.
     unsafe { Shell_NotifyIconW(NIM_DELETE, &icon_data(window)) };
 }
 
-/// Shows the menu. The choice arrives later as WM_COMMAND.
-pub fn show_menu(window: HWND, config: &Config, last_app: Option<&str>) {
+/// Shows the menu. The choice arrives later as WM_COMMAND. `matchup` tells whether there is a
+/// champion to look up.
+pub fn show_menu(window: HWND, config: &Config, last_app: Option<&str>, matchup: bool) {
     // SAFETY: the menu is destroyed below, and AppendMenuW copies the text.
     unsafe {
         let menu = CreatePopupMenu();
@@ -76,6 +103,9 @@ pub fn show_menu(window: HWND, config: &Config, last_app: Option<&str>) {
             AppendMenuW(menu, MF_SEPARATOR, 0, null());
         };
 
+        item(ID_OPEN, "Open Pinkpoint", false);
+        SetMenuDefaultItem(menu, ID_OPEN as u32, 0);
+        line();
         item(ID_ENABLED, "Enabled\tCtrl+Alt+P", config.enabled);
         line();
         heading("Colour");
@@ -91,6 +121,11 @@ pub fn show_menu(window: HWND, config: &Config, last_app: Option<&str>) {
             // A single & would underline the next letter instead of showing.
             let name = app.replace('&', "&&");
             item(ID_GAME, &format!("Use in {name}"), config.has_game(app));
+        }
+        line();
+        item(ID_COMPANION, "League companion", config.companion);
+        if matchup {
+            item(ID_LOLALYTICS, "Open matchup on Lolalytics", false);
         }
         line();
         item(
