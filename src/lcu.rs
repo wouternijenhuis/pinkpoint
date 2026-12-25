@@ -16,6 +16,7 @@ use std::{env, fs};
 
 const LIVE_PORT: u16 = 2999;
 const TRIES: u32 = 3;
+const TRY_AGAIN: Duration = Duration::from_secs(60 * 60);
 
 /// Address and login of the running League client. Both change each time it starts.
 #[derive(Clone, PartialEq, Eq)]
@@ -33,8 +34,8 @@ pub struct Lcu {
     files: Mutex<()>,
     /// Held while something is saved in League, so two clicks never make two pages.
     pub saving: Mutex<()>,
-    /// How often League failed to send a match. After `TRIES` it is left alone until the next start.
-    missing: Mutex<HashMap<i64, u32>>,
+    /// How often League failed to send a match, and when last. After `TRIES` it rests for a while.
+    missing: Mutex<HashMap<i64, (u32, Instant)>>,
     /// Whether older matches are being fetched.
     fetching: AtomicBool,
 }
@@ -184,23 +185,29 @@ impl Lcu {
 
     /// Adds what is stored about an account to what the window gets.
     fn fill(&self, shown: &mut Value, store: &Store) {
-        let mut older = store.older();
-        older.retain(|&id| self.worth_trying(id));
+        let (older, resting): (Vec<i64>, Vec<i64>) = store
+            .older()
+            .into_iter()
+            .partition(|&id| self.worth_trying(id));
         shown["matches"] = Value::Array(store.matches());
         shown["history"] = store.history();
         shown["goals"] = store.goals();
         shown["older"] = json!(older.len());
+        shown["older_resting"] = json!(resting.len());
         shown["older_told"] = store.older_told();
     }
 
     fn worth_trying(&self, id: i64) -> bool {
         let missing = self.missing.lock().unwrap_or_else(PoisonError::into_inner);
-        missing.get(&id).is_none_or(|&tries| tries < TRIES)
+        missing
+            .get(&id)
+            .is_none_or(|(tries, last)| *tries < TRIES || last.elapsed() > TRY_AGAIN)
     }
 
     fn failed(&self, id: i64, tries: u32) {
         let mut missing = self.missing.lock().unwrap_or_else(PoisonError::into_inner);
-        *missing.entry(id).or_default() += tries;
+        let before = missing.get(&id).map_or(0, |(tries, _)| *tries);
+        missing.insert(id, (before + tries, Instant::now()));
     }
 
     /// Whether a game runs or starts, or League does not say.

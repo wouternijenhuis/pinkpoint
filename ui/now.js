@@ -54,7 +54,7 @@ export function draw(tools) {
   const live = app.live;
   if (update?.(live)) return;
   update = null;
-  const now = JSON.stringify([live?.kind, live?.kind === "draft" ? { ...live, board: { ...live.board, left: 0 } } : kindOf(live) === "over" ? "over" : live, app.me?.state, app.me?.matches?.[0]?.id, app.me?.matches?.[0]?.lp, Object.keys(app.catalog).length]);
+  const now = JSON.stringify([live?.kind, live?.kind === "draft" ? { ...live, board: { ...live.board, left: 0 } } : kindOf(live) === "over" ? "over" : live, app.me?.state, app.me?.matches?.[0]?.id, app.me?.matches?.[0]?.lp, Boolean(app.me?.matches?.[0]?.moments), Object.keys(app.catalog).length]);
   if (now === before && main.querySelector("[data-now]")) return;
   const changed = main.dataset.moment !== kindOf(live);
   if (changed) leavePlan();

@@ -123,19 +123,21 @@ function older(tools) {
     const left = app.me.older;
     const can = counter.running && app.me.state === "on";
     const told = app.me.older_told;
+    const resting = app.me.older_resting;
     const text = left ? app.me.state === "on" ? `Fetching older matches, ${left} to go. This stops while you play.` : `${count(left, "older match")} to go. Open League to get them.`
       : counter.asked ? can ? "Asking Riot for older matches. This can take a few minutes." : "Riot is asked for older matches as soon as counting runs."
+      : resting ? `League did not send ${count(resting, "older match")}. Pinkpoint tries again within the hour.`
       : told === false ? "Riot did not tell your older matches. Try again later."
       : told ? "Riot was asked for your older matches, up to 300. The ones that League still opens are here."
       : can ? "League lists only your last 20 matches. With your own key, Riot tells the older ones."
       : "League lists only your last 20 matches. Pinkpoint keeps every match it has seen.";
     place.replaceChildren(h("p", { id: "older-state", className: "quiet small", role: "status", tabindex: "-1" }, text),
-      can && !left && !counter.asked && !told ? h("button", { id: "older", className: "button", onclick: async () => {
+      can && !left && !counter.asked ? h("button", { id: "older", className: "button", onclick: async () => {
         if (!await api("older", {})) return tell("This did not work. Try again");
         await look();
         document.getElementById("older-state")?.focus();
         tools.refresh();
-      } }, "Get older matches") : "");
+      } }, told ? "Look again" : "Get older matches") : "");
   };
   const look = async () => {
     counter = await api("counter");
