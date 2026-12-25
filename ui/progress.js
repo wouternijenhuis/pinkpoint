@@ -62,8 +62,11 @@ function lines(games) {
     const some = values.slice(Math.max(0, index - SMOOTH + 1), index + 1).filter((one) => typeof one === "number");
     return some.length ? some.reduce((total, one) => total + one, 0) / some.length : null;
   });
-  // A line needs a value everywhere. At the start the first one is used.
-  const whole = (values) => values.map((value) => value ?? values.find((one) => one !== null));
+  // A line needs a value everywhere, so a gap keeps the one before it. At the start the first one is used.
+  const whole = (values) => {
+    let last = values.find((one) => one !== null);
+    return values.map((value) => last = value ?? last);
+  };
   const tracks = ["cs", "deaths", "vision"].map((what) => ({ what, values: smooth(what) })).filter(({ values }) => values.some((value) => value !== null)).map(({ what, values }) => ({ what, values: whole(values) }));
   const show = { cs: MEASURES.cs.show, deaths: (value) => value.toFixed(1), vision: MEASURES.vision.show };
   const last = old.length - 1;

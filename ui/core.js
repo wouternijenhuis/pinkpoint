@@ -178,9 +178,9 @@ export function record({ wins, losses }) {
   return wins + losses ? `${wins}W ${losses}L · ${percent(wins, wins + losses)} wins` : "No ranked games";
 }
 
-/** What somebody usually does: on this champion if there are enough games, else in all of them. */
-export function usual(champion, without) {
-  const lanes = counted(app.me?.matches || []).filter((game) => game.id !== without && [400, 420, 430, 440, 480, 490].includes(game.queue));
+/** What somebody usually does: on this champion if there are enough games, else in all of them. With a role, only in that role. */
+export function usual(champion, without, role = null) {
+  const lanes = counted(app.me?.matches || []).filter((game) => game.id !== without && [400, 420, 430, 440, 480, 490].includes(game.queue) && (role === null || (role && game.role === role)));
   const same = lanes.filter((game) => game.champion === champion);
   const games = (same.length >= 5 ? same : lanes).slice(0, 30);
   if (games.length < 3) return null;
@@ -188,7 +188,7 @@ export function usual(champion, without) {
   const shared = games.filter((game) => game.team_kills > 0);
   const deaths = Math.max(1, sum(games, "deaths"));
   return {
-    games: games.length, own: same.length >= 5, deaths: sum(games, "deaths") / games.length,
+    games: games.length, role, own: same.length >= 5, deaths: sum(games, "deaths") / games.length,
     cs: sum(games, "cs") / minutes, gold: sum(games, "gold") / minutes, damage: sum(games, "damage") / minutes,
     vision: sum(games, "vision") / minutes, kda: (sum(games, "kills") + sum(games, "assists")) / deaths,
     kills: shared.length >= 3 ? (sum(shared, "kills") + sum(shared, "assists")) / sum(shared, "team_kills") : null,

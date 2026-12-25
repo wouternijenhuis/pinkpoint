@@ -11,11 +11,14 @@ const minutes = (game) => Math.max(1, game.length / 60);
 const known = (value) => typeof value === "number";
 const gap = (mine, theirs) => known(mine) && known(theirs) ? mine - theirs : null;
 
+/** Supports leave the minions to others, and without a known role nobody can say. */
+const farms = ({ role }) => Boolean(role) && role !== "UTILITY";
+
 /** Every number that is followed over time. `less` means that a lower one is better. */
 export const MEASURES = {
-  cs: { name: "CS per minute", of: (game) => game.role === "UTILITY" ? null : game.cs / minutes(game), show: (value) => value.toFixed(1), close: 0.3 },
-  cs10: { name: "CS at 10 minutes", of: (game) => game.role === "UTILITY" ? null : game.moments?.cs10 ?? null, show: (value) => Math.round(value), close: 3 },
-  csgap: { name: "CS against your opponent at 10 min", of: (game) => game.role === "UTILITY" ? null : gap(game.moments?.cs10, game.moments?.foe_cs10), show: (value) => plus(Math.round(value)), close: 3 },
+  cs: { name: "CS per minute", of: (game) => !farms(game) ? null : game.cs / minutes(game), show: (value) => value.toFixed(1), close: 0.3 },
+  cs10: { name: "CS at 10 minutes", of: (game) => !farms(game) ? null : game.moments?.cs10 ?? null, show: (value) => Math.round(value), close: 3 },
+  csgap: { name: "CS against your opponent at 10 min", of: (game) => !farms(game) ? null : gap(game.moments?.cs10, game.moments?.foe_cs10), show: (value) => plus(Math.round(value)), close: 3 },
   goldgap: { name: "Gold against your opponent at 15 min", of: (game) => gap(game.moments?.gold15, game.moments?.foe_gold15), show: (value) => plus(Math.round(value)), close: 150 },
   deaths: { name: "Deaths", of: (game) => game.deaths, show: (value) => Number.isInteger(value) ? value : value.toFixed(1), less: true, close: 0.5 },
   kills: { name: "Kill participation", of: (game) => game.team_kills > 0 ? 100 * (game.kills + game.assists) / game.team_kills : null, show: (value) => `${Math.round(value)}%`, close: 3 },
@@ -87,7 +90,7 @@ export function review(match, line, usually) {
   if (mine && theirs && last >= 10) {
     const against = championName(foe.champion);
     const cs = mine.cs[10] - theirs.cs[10];
-    if (me.role !== "UTILITY" && Math.abs(cs) >= 10) add(cs > 0, Math.abs(cs) / 10, `${Math.abs(cs)} CS ${cs > 0 ? "ahead of" : "behind"} ${against} at 10 min`, `${mine.cs[10]} against ${theirs.cs[10]}.`, 600);
+    if (farms(me) && Math.abs(cs) >= 10) add(cs > 0, Math.abs(cs) / 10, `${Math.abs(cs)} CS ${cs > 0 ? "ahead of" : "behind"} ${against} at 10 min`, `${mine.cs[10]} against ${theirs.cs[10]}.`, 600);
     const at = Math.min(15, last);
     const gold = mine.gold[at] - theirs.gold[at];
     if (Math.abs(gold) >= 500) {
@@ -123,7 +126,7 @@ export function review(match, line, usually) {
   const monsters = match.events.filter((event) => event.mine && !["Tower", "Inhibitor", "Voidgrub"].includes(event.what));
   const part = monsters.filter((event) => event.who?.includes(me.id));
   if (monsters.length >= 3 && part.length / monsters.length >= 0.7) add(true, 1.4, `You helped with ${part.length} of ${monsters.length} big monsters`, "Dragons, Rift Herald and Baron.", part[0].at);
-  else if (monsters.length >= 3 && part.length <= 1 && me.role !== "TOP") add(false, 1.1, `You helped with ${part.length} of ${monsters.length} big monsters`, "Dragons, Rift Herald and Baron.", monsters.find((event) => !part.includes(event)).at);
+  else if (monsters.length >= 3 && part.length <= 1 && me.role && me.role !== "TOP") add(false, 1.1, `You helped with ${part.length} of ${monsters.length} big monsters`, "Dragons, Rift Herald and Baron.", monsters.find((event) => !part.includes(event)).at);
 
   if (team.kills >= 10) {
     const share = (line.kills + line.assists) / team.kills;
@@ -134,7 +137,7 @@ export function review(match, line, usually) {
   }
   if (usually && long >= 15) {
     const cs = line.cs / minutes(line);
-    if (me.role !== "UTILITY" && usually.cs >= 3 && Math.abs(cs - usually.cs) >= usually.cs * 0.12) add(cs > usually.cs, Math.abs(cs - usually.cs), `${cs.toFixed(1)} CS per minute`, `You usually have ${usually.cs.toFixed(1)}.`, null);
+    if (farms(me) && usually.cs >= 3 && Math.abs(cs - usually.cs) >= usually.cs * 0.12) add(cs > usually.cs, Math.abs(cs - usually.cs), `${cs.toFixed(1)} CS per minute`, `You usually have ${usually.cs.toFixed(1)}.`, null);
     const vision = line.vision / minutes(line);
     if (usually.vision > 0 && Math.abs(vision - usually.vision) >= usually.vision * 0.3) add(vision > usually.vision, 1.2, `Vision score ${line.vision}`, `${vision.toFixed(2)} per minute. You usually have ${usually.vision.toFixed(2)}.`, null);
   }

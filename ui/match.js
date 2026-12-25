@@ -76,7 +76,7 @@ function overview(match, line, tools, show) {
 /** What stood out, only in the user's own matches. */
 function coaching(match, line, show) {
   if (app.other) return null;
-  const found = review(match, line, usual(line.champion, line.id));
+  const found = review(match, line, usual(line.champion, line.id, line.role || ""));
   if (!found) return null;
   const list = (title, look, all, none) => panel(title, all.length ? h("ul", { className: "moments" }, all.map((one) => h("li", { className: look },
     h("div", { className: "grow" }, h("p", { className: "strong" }, one.title), one.text && h("p", { className: "quiet small" }, one.text)),
@@ -88,7 +88,7 @@ function coaching(match, line, show) {
 
 /** One comparison, with the player's own games. Nobody else's numbers are needed for that. */
 function versusUsual(match, line) {
-  const average = !app.other && usual(line.champion, line.id);
+  const average = !app.other && (usual(line.champion, line.id, line.role || "") || usual(line.champion, line.id));
   if (!average || line.result === "Remake") return null;
   const minutes = line.length / 60;
   const team = match.teams.length === 2 && match.teams.find((one) => one.id === match.me?.team);
@@ -102,7 +102,7 @@ function versusUsual(match, line) {
     h("table", null, h("thead", null, h("tr", null, ["", "This match", "Usually", ""].map((head) => h("th", { scope: "col" }, head)))),
       h("tbody", null, rows.map(([label, now, before, show]) => h("tr", null, h("td", null, label), h("td", { className: "strong" }, show(now)), h("td", { className: "quiet" }, show(before)),
         h("td", null, Math.abs(now - before) < before * 0.05 ? "About the same" : now > before ? "▲ Higher" : "▼ Lower"))))),
-    h("p", { className: "quiet small" }, `From ${average.games} other ${average.own ? `matches on ${championName(line.champion)}` : "matches"}.`));
+    h("p", { className: "quiet small" }, `From ${average.games} other ${average.own ? `matches on ${championName(line.champion)}` : "matches"}${average.role ? ` as ${ROLES[average.role]}` : ""}.`));
 }
 
 function versusFoe(me, foe) {
