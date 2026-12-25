@@ -1,7 +1,7 @@
 //! Watches League from a separate thread, so a slow answer never delays the cursor.
 
 use crate::assets::Assets;
-use crate::lcu::{Client, Lcu};
+use crate::lcu::{Client, Lcu, now};
 use crate::panel::Item;
 use crate::picture::{self, Picture};
 use crate::shell;
@@ -219,6 +219,9 @@ fn newest(profile: &Value) -> Option<i64> {
     profile["matches"][0]["id"].as_i64()
 }
 
+/// Without a word from League, a game that did not appear by now is not coming.
+const LONGEST_LOADING: Duration = Duration::from_secs(600);
+
 struct League {
     lcu: Arc<Lcu>,
     client: Option<Client>,
@@ -248,8 +251,12 @@ struct League {
     set_of: i64,
     /// Champions that the player can pick. `None` until League tells it in this champion select.
     pickable: Option<Value>,
-    /// The end of champion select, until the game answers.
-    loading: Option<View>,
+    /// The end of champion select and its time, until the game answers.
+    loading: Option<(View, Instant)>,
+    /// League said that the game starts, so champion select is over.
+    starting: bool,
+    /// When this champion select began. `None` outside of it.
+    draft_began: Option<i64>,
 }
 
 struct Known {
@@ -278,6 +285,8 @@ impl League {
             set_of: 0,
             pickable: None,
             loading: None,
+            starting: false,
+            draft_began: None,
         }
     }
 
@@ -296,9 +305,17 @@ impl League {
             self.set_of = 0;
             self.pickable = None;
         }
-        // Somebody left, or the game is over.
-        if !matches!(phase, Some("ChampSelect" | "GameStart" | "InProgress")) {
-            self.loading = None;
+        // A missed answer is not a new champion select.
+        if phase.is_some_and(|phase| phase != "ChampSelect") {
+            self.draft_began = None;
+        }
+        match phase {
+            Some("GameStart" | "InProgress") => self.starting = true,
+            Some("ChampSelect") => self.starting = false,
+            // The client can be slow or closed while the game loads.
+            None if !self.starting || self.loading_since() < LONGEST_LOADING => {}
+            // Somebody left, or the game is over.
+            _ => self.loading = None,
         }
         if !matches!(phase, Some("InProgress" | "Reconnect") | None) {
             self.store_build();
@@ -306,13 +323,18 @@ impl League {
             self.pictures.clear();
         }
         match phase {
-            Some("ChampSelect") => self.draft().unwrap_or(View::Nothing),
-            Some("GameStart") if self.loading.is_some() => self.loading.clone().unwrap_or_default(),
+            // The session can be gone just before League says that the game starts.
+            Some("ChampSelect") => self.draft().unwrap_or_else(|| self.after_draft()),
+            Some("GameStart") if self.loading.is_some() => self.loading_view(),
             // Without an answer the client may be closed while a game is still running.
             Some("InProgress" | "Reconnect") | None => {
                 self.remembered = false;
                 let Some(game) = self.game() else {
-                    return self.loading.clone().unwrap_or_default();
+                    return if self.starting {
+                        self.loading_view()
+                    } else {
+                        View::Nothing
+                    };
                 };
                 self.loading = None;
                 let prepared = self.prepared(&game);
@@ -337,6 +359,33 @@ impl League {
                 }
             }
         }
+    }
+
+    fn after_draft(&self) -> View {
+        match self.loading_view() {
+            View::Loading { board, .. }
+                if !matches!(
+                    board["phase"].as_str(),
+                    Some("FINALIZATION" | "GAME_STARTING")
+                ) =>
+            {
+                View::Nothing
+            }
+            view => view,
+        }
+    }
+
+    fn loading_view(&self) -> View {
+        self.loading
+            .as_ref()
+            .map(|(view, _)| view.clone())
+            .unwrap_or_default()
+    }
+
+    fn loading_since(&self) -> Duration {
+        self.loading
+            .as_ref()
+            .map_or(Duration::ZERO, |(_, ended)| ended.elapsed())
     }
 
     /// The client tells this only right after a ranked game.
@@ -405,13 +454,17 @@ impl League {
                 .filter(|all| all.as_array().is_some_and(|all| !all.is_empty()));
         }
         board["pickable"] = json!(self.pickable);
+        board["began"] = json!(*self.draft_began.get_or_insert_with(now));
         let url = self
             .champion(id, "alias")
             .map(|alias| league::lolalytics_url(&alias, None));
-        self.loading = (id > 0).then(|| View::Loading {
-            id,
-            url: url.clone(),
-            board: board.clone(),
+        self.loading = (id > 0).then(|| {
+            let view = View::Loading {
+                id,
+                url: url.clone(),
+                board: board.clone(),
+            };
+            (view, Instant::now())
         });
         Some(View::Draft {
             id,

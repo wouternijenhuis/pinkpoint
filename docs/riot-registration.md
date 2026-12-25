@@ -32,7 +32,7 @@ There are two products, because Riot wants one registration per project and does
 >
 > The download contains no win rates. A separate program in the repository can count them from ranked and ARAM matches with a user's own personal key. If a user puts it beside the app, the app can start and stop it and shows its file. A user can also open the file of a friend. Augments and Arena items are not counted.
 >
-> The ideas for picks and bans always give a choice of several champions with reasons, from the player's own results and totals per champion. The app guesses the role of each enemy champion from where that champion is usually played. It uses only champions, never who the other players are.
+> The ideas for picks and bans always give a choice of several champions with reasons, or nothing, from the player's own results and totals per champion. The app guesses the role of each enemy champion from where that champion is usually played. It uses only champions, never who the other players are.
 >
 > It changes something in the client only after a click: runes, summoner spells, item sets, a bench swap in ARAM, and the answer to a found match. It never picks, bans or accepts by itself. It does not show names that League hides.
 >

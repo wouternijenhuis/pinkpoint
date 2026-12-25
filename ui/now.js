@@ -16,6 +16,8 @@ let again = () => {};
 let chosen = 0;
 /** The lane opponent, if the user corrected the guess. */
 let corrected = 0;
+/** The champion select that it belongs to. */
+let began = 0;
 let deadline = 0;
 /** The newest match from before this game, so it is not taken for the one that just ended. */
 let earlier = 0;
@@ -35,7 +37,10 @@ export const left = () => app.live?.kind === "draft" && deadline ? clock(Math.ma
 
 /** Keeps the time that champion select has left, so it counts down between two answers. */
 export function follow(live) {
-  if (!["draft", "loading"].includes(live?.kind)) corrected = 0;
+  if (live?.board && live.board.began !== began) {
+    began = live.board.began;
+    corrected = 0;
+  }
   if (["draft", "loading", "game"].includes(live?.kind)) earlier = app.me?.matches?.[0]?.id || 0;
   const wait = live?.kind === "draft" ? live.board.left : -1;
   const end = wait > 0 ? Date.now() + wait : 0;
@@ -116,7 +121,7 @@ function draft(live) {
   const timer = setInterval(() => time.isConnected ? tick() : clearInterval(timer), 250);
   const bans = (all, look, label) => h("ul", { className: look, "aria-label": label }, all.length ? all.map((id) => h("li", null, picture("champion", id, "face middle", true))) : h("li", { className: "none quiet small" }, "No bans yet"));
   const { roles, rival } = lane(board, role);
-  const picks = role && !own.locked ? pickIdeas(role, rival, free(board, true), allies(board)) : [];
+  const picks = role && !own.locked ? pickIdeas(role, rival, free(board, true), allies(board), Boolean(board.pickable)) : [];
   const banning = role && own.can_ban ? banIdeas(role, champion, free(board, false)) : [];
   learn([...board.mine, ...board.theirs].map((one) => one.champion || one.planned).concat(picks.map((one) => one.id)));
   const use = () => useSetup(champion, setups[chosen]);
@@ -132,7 +137,7 @@ function draft(live) {
             h("span", { className: "row tight" }, h("span", { className: "quiet small" }, page.from), page.spells.map((id) => picture("spell", id, "spell", true)))),
           h("div", { className: "items brief", "aria-hidden": "true" }, page.runes.map((rune, index) => picture("rune", rune, index ? "rune" : "rune key"))),
           runeList(page.primary, page.secondary, page.runes)))) : h("p", { className: "quiet" }, "Riot recommends no runes here. Make your own under Runes & items."),
-        planFor(champion, opponents(board, rival), place)] : ideas(role, suggestions(picks, banning, role))),
+        planFor(champion, opponents(board, rival), place)] : ideas(role, suggestions(picks, banning, role), picks.length > 0)),
       h("div", { className: "stack" }, h("h2", null, "Enemy team"), h("ul", { className: "seats" }, board.theirs.map((one) => seat(one, false, roles.get(one.champion)))), opponent(board, champion, role, roles, rival), damage(board.theirs, "Their damage"))),
     h("div", { className: "act" }, h("p", { className: "grow quiet", role: "status" }, live.note || "Changes your League client only when you press the button."),
       live.link && h("button", { id: "lolalytics", className: "button large", onclick: () => api("lolalytics", rival ? { champion, enemy: rival } : {}) }, "Open Lolalytics"),
@@ -156,7 +161,7 @@ function seat(one, ours, likely) {
   const state = one.banning ? "Banning" : one.picking ? "Picking" : one.locked || (one.champion && !one.planned) ? "" : one.planned ? "Plans this pick" : "";
   return h("li", { className: `seat ${one.me ? "me" : ""} ${one.champion ? "" : "planned"}` }, id > 0 && still(id),
     h("div", { className: "cut" }, h("p", { className: "strong cut" }, id ? championName(id) : ours ? "No pick yet" : "Not picked"),
-      h("p", { className: "quiet small cut" }, [one.me && "You", ROLES[one.role] || (likely && `Probably ${ROLES[likely]}`), state].filter(Boolean).join(" · "))), id > 0 && one.spells.some(Boolean) && h("div", { className: "items" }, one.spells.map((spell) => picture("spell", spell, "tiny", true))));
+      h("p", { className: "quiet small cut" }, [one.me && "You", !(corrected && likely) && ROLES[one.role] || (likely && (one.champion === corrected ? ROLES[likely] : `Probably ${ROLES[likely]}`)), state].filter(Boolean).join(" · "))), id > 0 && one.spells.some(Boolean) && h("div", { className: "items" }, one.spells.map((spell) => picture("spell", spell, "tiny", true))));
 }
 
 /** Goes by the main damage of each champion, so it is only an estimate. */
@@ -247,15 +252,15 @@ function loading(live) {
   const theirs = [...board.theirs].filter((one) => one.champion > 0);
   return h("div", { className: "page" }, scene(champion, "part-of", h("div", null, h("p", { className: "quiet" }, "The game is loading"), h("h1", null, rival ? `${championName(champion)} against ${championName(rival)}` : championName(champion))), h("p", null, history(champion, role))),
     h("div", { className: "columns" }, h("div", { className: "stack" }, planFor(champion, opponents(board, rival), place)),
-      h("div", { className: "stack" }, opponent(board, champion, role, roles, rival), advice(champion, place), theirs.length > 0 && panel("Enemy team", h("ul", { className: "seats" }, theirs.map((one) => seat(one, false, roles.get(one.champion)))), damage(board.theirs, "Their damage")))));
+      h("div", { className: "stack" }, opponent(board, champion, role, roles, rival), advice(champion, place), live.link && h("button", { id: "lolalytics", className: "button", onclick: () => api("lolalytics", rival ? { champion, enemy: rival } : {}) }, "Open Lolalytics"), theirs.length > 0 && panel("Enemy team", h("ul", { className: "seats" }, theirs.map((one) => seat(one, false, roles.get(one.champion)))), damage(board.theirs, "Their damage")))));
 }
 
-function ideas(role, advised) {
+function ideas(role, advised, hasPicks) {
   const games = own((game) => !role || game.role === role);
   const groups = [...Map.groupBy(games, (game) => game.champion)].sort((a, b) => b[1].length - a[1].length).slice(0, 6);
   return [h("h1", null, "Your champion appears here"), h("p", { className: "quiet" }, "Pick or plan one in League to see its runes and spells."),
     advised,
-    groups.length > 0 && panel(role ? `What you play as ${ROLES[role]}` : "What you play most", h("ul", { className: "lines" }, groups.map(([id, list]) => h("li", null, picture("champion", id, "face middle"), h("span", { className: "grow" }, championName(id)), h("span", { className: "quiet" }, `${rate(wins(list), list.length)} won`)))))];
+    !hasPicks && groups.length > 0 && panel(role ? `What you play as ${ROLES[role]}` : "What you play most", h("ul", { className: "lines" }, groups.map(([id, list]) => h("li", null, picture("champion", id, "face middle"), h("span", { className: "grow" }, championName(id)), h("span", { className: "quiet" }, `${rate(wins(list), list.length)} won`)))))];
 }
 
 function bench(board) {

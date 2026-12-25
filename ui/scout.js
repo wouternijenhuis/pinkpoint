@@ -60,7 +60,8 @@ function habits(id) {
 /** The likely role of each enemy, or none if it is unclear. `fixed` is the one in the user's role, if the user said so. */
 export function likelyRoles(enemies, role, fixed) {
   const chances = enemies.map((one) => {
-    const told = ORDER.indexOf(one.role);
+    // Only one enemy is in the user's role, and the user knows best who that is.
+    const told = fixed && one.role === role ? -1 : ORDER.indexOf(one.role);
     const sure = fixed && role ? (one.champion === fixed ? ORDER.indexOf(role) : -1) : -1;
     const at = sure >= 0 ? sure : told;
     if (at >= 0) return ORDER.map((_, index) => Number(index === at));
@@ -89,8 +90,11 @@ export function likelyRoles(enemies, role, fixed) {
 const steady = (won, games, weight, middle = 0.5) => (won + middle * weight) / (games + weight);
 const best = (list, most) => list.sort((a, b) => b.score - a.score || a.id - b.id).slice(0, most);
 
-/** Champions for this role: the user's own best ones, and a few that do well for everybody. */
-export function pickIdeas(role, rival, isFree, team) {
+/** One idea would look like an order, so there are several or none. */
+const several = (ideas) => ideas.length > 1 ? ideas : [];
+
+/** Champions for this role: the user's own best ones, and a few that do well for everybody. Those only with `others`, once it is known what the user can pick. */
+export function pickIdeas(role, rival, isFree, team, others) {
   const games = own(role);
   const groups = Map.groupBy(games, (game) => game.champion);
   const table = new Map(rows(role).map((one) => [one.id, one]));
@@ -114,10 +118,13 @@ export function pickIdeas(role, rival, isFree, team) {
     ].filter(Boolean) };
   };
   const usable = (id) => isFree(id) && id !== rival;
-  const played = best([...groups].filter(([id, list]) => list.length >= 2 && usable(id)).map(([id]) => idea(id)).filter((one) => one.score > -0.05), 3);
-  const fresh = best([...table.keys()].filter((id) => usable(id) && !(groups.get(id)?.length >= 2)).map(idea)
+  const mine = best([...groups.keys()].filter(usable).map(idea), Infinity);
+  const good = mine.filter((one) => one.mine.length >= 2 && one.score > -0.05).slice(0, 3);
+  // With too few of those, the rest of what the user plays gives a choice.
+  const played = good.length > 1 ? good : [...good, ...mine.filter((one) => !good.includes(one))].slice(0, 3);
+  const fresh = !others ? [] : best([...table.keys()].filter((id) => usable(id) && !played.some((one) => one.id === id)).map(idea)
     .filter((one) => one.all && one.all.games >= 200 && one.all.score >= 0.505 && (!one.matchup || one.matchup.wins / one.matchup.games >= 0.5)), 2);
-  return [...played, ...fresh.map((one) => ({ ...one, reasons: [...one.reasons, one.mine.length === 0 && "New for you in this role"].filter(Boolean) }))];
+  return several([...played, ...fresh.map((one) => ({ ...one, reasons: [...one.reasons, one.mine.length === 0 && "New for you in this role"].filter(Boolean) }))]);
 }
 
 /** What to ban: champions that beat the user, that beat the user's champion, or that win a lot in this role. */
@@ -133,10 +140,9 @@ export function banIdeas(role, champion, isFree) {
     one.reasons.push(reason);
     ideas.set(id, one);
   };
-  for (const [id, list] of Map.groupBy(games, (game) => game.versus)) {
-    const lost = list.length - wins(list);
-    if (lost >= 2 && lost > list.length / 2) add(id, steady(lost, list.length, 6) - 0.5, `You lost ${lost} of ${list.length} against it as ${ROLES[role]}`);
-  }
+  const lostTo = [...Map.groupBy(games, (game) => game.versus)].map(([id, list]) => [id, list.length - wins(list), list.length]).filter(([, lost, all]) => lost > all / 2);
+  const tell = ([id, lost, all]) => add(id, steady(lost, all, 6) - 0.5, `You lost ${lost} of ${all} against it as ${ROLES[role]}`);
+  lostTo.filter(([, lost]) => lost > 1).forEach(tell);
   for (const one of statistics()?.champions?.[mine]?.[role]?.versus || []) {
     const lost = one.games - one.wins;
     if (enough(one.games) && steady(lost, one.games, 100) >= 0.51) add(one.id, (steady(lost, one.games, 100) - 0.5) * 1.5, `Beats ${championName(mine)} in ${percent(lost, one.games)} of ${thousands(one.games)} games`);
@@ -144,7 +150,12 @@ export function banIdeas(role, champion, isFree) {
   for (const one of rows(role)) {
     if (enough(one.games) && one.score >= 0.51 && one.pick >= 0.01) add(one.id, one.score - 0.5, `Wins ${percent(one.wins, one.games)} of ${thousands(one.games)} games as ${ROLES[role]}`);
   }
-  return best([...ideas.values()], 4);
+  const strong = best([...ideas.values()], 4);
+  if (strong.length > 1) return strong;
+  // One lost game says little, so it only fills up the choice.
+  const before = new Set(ideas.keys());
+  lostTo.filter(([, lost]) => lost === 1).forEach(tell);
+  return several([...strong, ...best([...ideas.values()].filter((one) => !before.has(one.id)), 3)]);
 }
 
 /** What is known about a matchup: the user's own matches, and everybody's. */
