@@ -54,7 +54,7 @@ impl Plans {
 
     /// `false` while the file exists but cannot be read, for example because a virus scanner holds
     /// it. Nothing may be saved then, because that would replace everything in it.
-    fn load(&mut self) -> bool {
+    pub fn load(&mut self) -> bool {
         if self.loaded {
             return true;
         }
@@ -298,7 +298,7 @@ mod tests {
         fs::create_dir_all(&locked).unwrap();
         let mut plans = Plans::open(Some(locked.clone()));
         let note = json!({"enemy": 0, "note": "New"});
-        assert!(plans.change(54, &note).is_none());
+        assert!(!plans.load() && plans.change(54, &note).is_none());
         fs::remove_dir(&locked).unwrap();
         fs::write(&locked, r#"{"17": {"notes": {"0": "Old"}}}"#).unwrap();
         plans.change(54, &note).unwrap();

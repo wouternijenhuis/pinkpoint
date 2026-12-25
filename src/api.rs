@@ -134,7 +134,12 @@ impl Api {
                 let set = body()?;
                 self.change_item_sets(|all| itemsets::without_set(all, set["uid"].as_str()?, now()))
             }
-            ("GET", ["api", "plan", champion]) => Some(self.plans().plan(champion.parse().ok()?)),
+            ("GET", ["api", "plan", champion]) => {
+                let champion = champion.parse().ok()?;
+                let mut plans = self.plans();
+                // An empty answer would hide what is saved, and a new note would replace it.
+                plans.load().then(|| plans.plan(champion))
+            }
             ("POST", ["api", "plan", champion]) => {
                 let (champion, change) = (champion.parse().ok()?, body()?);
                 let mut plans = self.plans();

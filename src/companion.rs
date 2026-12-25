@@ -275,6 +275,7 @@ impl League {
         let phase = phase.as_ref().and_then(Value::as_str);
         if phase != Some("ChampSelect") {
             self.pick = None;
+            self.set_of = 0;
         }
         if !matches!(phase, Some("InProgress" | "Reconnect") | None) {
             self.store_build();
@@ -366,8 +367,8 @@ impl League {
         let board = league::draft(&session);
         let id = league::pick(&session).map_or(0, |pick| pick.champion);
         if id > 0 && self.set_of != id {
-            self.set_of = id;
-            self.prepare_items(id);
+            // Tried again a second later if there is no answer.
+            self.set_of = self.prepare_items(id).map_or(0, |()| id);
         }
         // Without an answer about runes, the teams are still worth showing.
         let known = self.find_runes(&session).is_some();
@@ -398,8 +399,14 @@ impl League {
             plans.follow(&itemsets::describe(&sets));
             plans.build(champion)
         };
+        let mut failed = 0;
         for id in build.into_iter().flat_map(|(_, ids)| ids) {
-            self.assets.picture("item", u32::try_from(id).ok()?)?;
+            let known = u32::try_from(id).is_ok_and(|id| self.assets.picture("item", id).is_some());
+            // An old set can have items without a picture. A client that hangs must not hold this up.
+            failed += i32::from(!known);
+            if failed == 3 {
+                break;
+            }
         }
         Some(())
     }
