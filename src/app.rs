@@ -1,6 +1,7 @@
 //! Ties everything together: one hidden window, one thread, one message loop.
 
 use crate::companion::{Companion, View, WM_COMPANION};
+use crate::counter;
 use crate::overlay::Overlay;
 use crate::panel::{self, Content, Icon, Item, Row, WM_PANEL, WM_PLACED};
 use crate::updater::{self, Updater, WM_UPDATE};
@@ -283,6 +284,7 @@ pub fn run() {
         app.updater = Some(Arc::new(Updater::new(window, companion.clone())));
         app.companion = Some(companion);
     });
+    with_app(|app| counter::set(app.config.counting));
     tray::add(window);
     shell::refresh_start_entry();
     apply_system_cursors();
@@ -607,6 +609,10 @@ fn command(window: HWND, id: usize) {
         tray::ID_UPDATES => {
             change_config(|config| config.updates = !config.updates);
             with_app(|app| app.updater.as_ref().map(|updater| updater.switched()));
+        }
+        tray::ID_COUNTING => {
+            change_config(|config| config.counting = !config.counting);
+            with_app(|app| counter::set(app.config.counting));
         }
         tray::ID_LOLALYTICS => {
             if let Some(url) = with_app(|app| app.view.url().map(str::to_owned)).flatten() {

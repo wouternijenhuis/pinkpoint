@@ -2,13 +2,14 @@
 //! The key is sent to `*.api.riotgames.com` only, in a header, and is never shown.
 
 use crate::limit::{Limiter, Next, next};
+use crate::quiet::Quiet;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
-use std::thread::sleep;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Networking::WinHttp::{
-    INTERNET_DEFAULT_HTTPS_PORT, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE,
+    INTERNET_DEFAULT_HTTPS_PORT, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+    WINHTTP_DECOMPRESSION_FLAG_GZIP, WINHTTP_FLAG_SECURE, WINHTTP_OPTION_DECOMPRESSION,
     WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_NEVER,
     WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_RETRY_AFTER, WINHTTP_QUERY_STATUS_CODE,
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders,
@@ -26,6 +27,8 @@ const LARGEST_ANSWER: usize = 64 * 1024 * 1024;
 pub enum Stop {
     /// The time given with `--minutes` is over.
     TimeUp,
+    /// Pinkpoint or the user asked for it.
+    Asked,
     Refused,
 }
 
@@ -56,6 +59,9 @@ pub struct Client {
     limiters: HashMap<&'static str, Limiter>,
     start: Instant,
     deadline: Option<Instant>,
+    pub quiet: Quiet,
+    /// Whether the last request got no answer at all.
+    pub offline: bool,
 }
 
 fn wide(text: &str) -> Vec<u16> {
@@ -63,7 +69,7 @@ fn wide(text: &str) -> Vec<u16> {
 }
 
 impl Client {
-    pub fn new(key: String, deadline: Option<Instant>) -> Option<Self> {
+    pub fn new(key: String, deadline: Option<Instant>, quiet: Quiet) -> Option<Self> {
         // SAFETY: the texts are static or null. The timeouts are in milliseconds, and the option
         // takes one 32-bit number.
         let session = unsafe {
@@ -85,6 +91,14 @@ impl Client {
             {
                 return None;
             }
+            // Matches are large. Without this they still arrive, only slower.
+            let packed = WINHTTP_DECOMPRESSION_FLAG_GZIP;
+            WinHttpSetOption(
+                session.0,
+                WINHTTP_OPTION_DECOMPRESSION,
+                (&raw const packed).cast(),
+                4,
+            );
             session
         };
         Some(Self {
@@ -93,14 +107,20 @@ impl Client {
             limiters: HashMap::new(),
             start: Instant::now(),
             deadline,
+            quiet,
+            offline: false,
         })
     }
 
-    pub fn check_time(&self) -> Result<(), Stop> {
-        match self.deadline {
-            Some(deadline) if Instant::now() >= deadline => Err(Stop::TimeUp),
-            _ => Ok(()),
+    /// Called before each request. Waits while League runs a game, so it never takes from its
+    /// connection.
+    pub fn ready(&self) -> Result<(), Stop> {
+        self.pause(0)?;
+        while self.quiet.in_game() {
+            self.quiet.tell("paused");
+            self.pause(5_000)?;
         }
+        Ok(())
     }
 
     /// Waits, but not beyond the end of the run.
@@ -109,16 +129,11 @@ impl Client {
         let left = self
             .deadline
             .map(|deadline| deadline.saturating_duration_since(Instant::now()));
-        match left {
-            Some(left) if left <= wait => {
-                sleep(left);
-                Err(Stop::TimeUp)
-            }
-            _ => {
-                sleep(wait);
-                Ok(())
-            }
+        let over = left.is_some_and(|left| left <= wait);
+        if !self.quiet.sleep(left.map_or(wait, |left| left.min(wait))) {
+            return Err(Stop::Asked);
         }
+        if over { Err(Stop::TimeUp) } else { Ok(()) }
     }
 
     /// Asks `<route>.api.riotgames.com`, within Riot's limits. `Ok(None)` if this one request
@@ -127,7 +142,7 @@ impl Client {
         let host = format!("{route}{RIOT}");
         let mut failed = 0;
         loop {
-            self.check_time()?;
+            self.ready()?;
             let now = self.start.elapsed().as_millis() as u64;
             let wait = self.limiters.entry(route).or_default().wait(now);
             if wait > 0 {
@@ -138,6 +153,12 @@ impl Client {
             let answer = self.send(&host, path);
             let status = answer.as_ref().map(|answer| answer.status);
             let retry_after = answer.as_ref().and_then(|answer| answer.retry_after);
+            self.offline = status.is_none();
+            if status.is_some_and(|status| status < 500 && status != 401 && status != 403) {
+                self.quiet.tell("counting");
+            } else if status.is_none() {
+                self.quiet.tell("offline");
+            }
             match next(status, retry_after, failed) {
                 Next::Use => return Ok(answer.map(|answer| answer.body)),
                 Next::Refused => return Err(Stop::Refused),
@@ -165,7 +186,7 @@ impl Client {
     pub fn data_dragon(&self, path: &str) -> Result<Option<Vec<u8>>, Stop> {
         let mut failed = 0;
         loop {
-            self.check_time()?;
+            self.ready()?;
             let answer = self.send(DATA_DRAGON, path);
             let status = answer.as_ref().map(|answer| answer.status);
             match next(status, None, failed) {

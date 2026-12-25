@@ -4,16 +4,18 @@ use crate::assets::Assets;
 use crate::companion::{self, Companion};
 use crate::lcu::{Lcu, now};
 use crate::updater::{self, Updater};
-use crate::{shell, tray};
+use crate::{counter, shell, tray};
 use pinkpoint::art::Colour;
 use pinkpoint::config::{Hotkey, Panel, SIZES, SOLIDS, Shape, usable_key};
 use pinkpoint::league::RunePage;
 use pinkpoint::plans::Plans;
-use pinkpoint::{itemsets, profile};
+use pinkpoint::{itemsets, profile, statistics};
 use serde_json::{Value, json};
 use std::fs;
+use std::path::PathBuf;
 use std::ptr::null_mut;
 use std::sync::{Arc, MutexGuard, PoisonError};
+use std::time::UNIX_EPOCH;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_COMMAND,
@@ -112,7 +114,8 @@ impl Api {
     }
 
     fn data(&self, method: &str, parts: &[&str], body: &[u8]) -> Option<Value> {
-        let body = || serde_json::from_slice::<Value>(body).ok();
+        let raw = body;
+        let body = || serde_json::from_slice::<Value>(raw).ok();
         match (method, parts) {
             ("GET", ["api", "catalog"]) => {
                 self.assets().catalog().map(|catalog| (*catalog).clone())
@@ -123,7 +126,18 @@ impl Api {
             ("GET", ["api", "live"]) => Some(self.live()),
             ("GET", ["api", "champion", id]) => self.assets().champion(id.parse().ok()?),
             ("GET", ["api", "mastery"]) => self.mastery(),
-            ("GET", ["api", "statistics"]) => Some(self.statistics()),
+            ("GET", ["api", "statistics", known]) => Some(shown_statistics(known)),
+            ("POST", ["api", "statistics"]) => take_statistics(raw).map(|()| json!({})),
+            ("POST", ["api", "statistics", "own"]) => {
+                fs::remove_file(statistics_file(SHARED)?).ok()?;
+                Some(json!({}))
+            }
+            ("POST", ["api", "statistics", "show"]) => {
+                let file = statistics_file(OWN).filter(|file| file.is_file())?;
+                shell::show_file(&file);
+                Some(json!({}))
+            }
+            ("GET", ["api", "counter"]) => Some(counter::describe()),
             ("GET", ["api", "runes", champion, position]) => self.runes(champion, position),
             ("GET", ["api", "itemsets"]) => self.item_sets(),
             ("POST", ["api", "itemsets"]) => {
@@ -314,15 +328,6 @@ impl Api {
         Some(json!({"sets": sets, "saved": sets == itemsets::describe(&wanted)}))
     }
 
-    /// The user's own count from the `stats` program, if there is one.
-    fn statistics(&self) -> Value {
-        shell::data_folder()
-            .and_then(|folder| fs::read(folder.join("statistics.json")).ok())
-            .and_then(|text| serde_json::from_slice::<Value>(&text).ok())
-            .filter(|statistics| statistics["format"] == 1)
-            .unwrap_or_else(|| json!({"matches": 0}))
-    }
-
     fn change_setting(&self, change: &Value) -> Option<Value> {
         let name = change["name"].as_str()?;
         // The tray menu may have changed it already, and the commands below switch back and forth.
@@ -365,6 +370,7 @@ impl Api {
             "companion" => tray::ID_COMPANION,
             "autostart" => tray::ID_AUTOSTART,
             "updates" => tray::ID_UPDATES,
+            "counting" => tray::ID_COUNTING,
             "colour" => tray::ID_COLOUR + Colour::ALL.iter().position(|c| c.name() == value)?,
             "shape" => tray::ID_SHAPE + Shape::ALL.iter().position(|s| s.name() == value)?,
             _ => return None,
@@ -411,6 +417,7 @@ impl Api {
             "shape": config.shape.name(),
             "shapes": Shape::ALL.map(Shape::name),
             "updates": config.updates,
+            "counting": config.counting,
             "update": self.updater.describe(),
             "version": env!("CARGO_PKG_VERSION"),
         });
@@ -427,6 +434,55 @@ impl Api {
         }
         settings
     }
+}
+
+/// The user's own count from the `stats` program.
+const OWN: &str = "statistics.json";
+/// A count that somebody else made. It goes before the user's own until it is removed.
+const SHARED: &str = "statistics-shared.json";
+
+fn statistics_file(name: &str) -> Option<PathBuf> {
+    Some(shell::data_folder()?.join(name))
+}
+
+/// `known` is the version that the window has already. The file is a few megabytes, so it is only
+/// sent again when it is another one.
+fn shown_statistics(known: &str) -> Value {
+    let written = |name: &str| {
+        let file = statistics_file(name)?;
+        let at = fs::metadata(&file).ok()?.modified().ok()?;
+        let at = at.duration_since(UNIX_EPOCH).ok()?.as_millis();
+        Some((file, format!("{name}-{at}")))
+    };
+    let own = written(OWN);
+    let has_own = own.is_some();
+    let shared = written(SHARED);
+    let is_shared = shared.is_some();
+    let read = || {
+        let (file, version) = shared.or(own)?;
+        let version = format!("{version}-{has_own}");
+        if version == known {
+            return Some(json!({"same": true}));
+        }
+        let mut all: Value = serde_json::from_slice(&fs::read(file).ok()?).ok()?;
+        if all["format"] != 1 {
+            return None;
+        }
+        all["version"] = json!(version);
+        all["shared"] = json!(is_shared);
+        all["own"] = json!(has_own);
+        Some(all)
+    };
+    read().unwrap_or_else(|| json!({"matches": 0, "shared": is_shared}))
+}
+
+fn take_statistics(text: &[u8]) -> Option<()> {
+    let all = statistics::read(text)?;
+    let file = statistics_file(SHARED)?;
+    let copy = file.with_extension("new");
+    fs::create_dir_all(file.parent()?).ok()?;
+    fs::write(&copy, all.to_string()).ok()?;
+    fs::rename(copy, file).ok()
 }
 
 #[cfg(test)]

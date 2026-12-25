@@ -36,6 +36,7 @@ pub const ID_PANELS_STAY: usize = 41;
 pub const ID_PANELS_BACK: usize = 42;
 pub const ID_UPDATES: usize = 43;
 pub const ID_RESTART: usize = 44;
+pub const ID_COUNTING: usize = 45;
 /// Plus the number of the panel times the number of sizes, plus the size.
 pub const ID_SIZE: usize = 100;
 /// The same, for how solid it is.

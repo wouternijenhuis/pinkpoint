@@ -115,12 +115,14 @@ async function findSets() {
 
 const blank = () => ({ title: `${championName(champion)} set`, champion, blocks: [{ name: "Start", items: [] }, { name: "Core", items: [] }, { name: "Later", items: [] }] });
 
+/** The groups of an item set, from one role in the statistics. */
+export const blocksOf = (all) => [["Start", all.start?.slice(0, 1)], ["Boots", all.boots], ["First three", all.core?.slice(0, 1)], ["Later", all.late]]
+  .map(([name, list]) => ({ name, items: [...new Set((list || []).flatMap((one) => one.ids))] }));
+
 /** Opens the editor with the most played items of the statistics. */
-export function startSet(id, all) {
+export function startSet(id, all, by) {
   block = 0;
-  set = { title: `${championName(id)} most played`, champion: id, blocks: [
-    { name: "Start", items: all.start?.[0]?.ids || [] }, { name: "Boots", items: (all.boots || []).flatMap((one) => one.ids) },
-    { name: "First three", items: all.core?.[0]?.ids || [] }, { name: "Later", items: (all.late || []).flatMap((one) => one.ids) }] };
+  set = { title: `${championName(id)} ${by === "rate" ? "best win rate" : "most played"}`, champion: id, blocks: blocksOf(all) };
   part = "items";
   location.hash = "#builds";
 }

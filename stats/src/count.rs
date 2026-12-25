@@ -1,11 +1,16 @@
-//! The count of one patch: what is added for a match, what is kept, and what Pinkpoint reads.
+//! The count of the last two patches: what is added for a match, what is kept, and what Pinkpoint reads.
 //! Nothing about players is kept: only champions, roles, numbers and the ids of counted matches.
 
 use crate::items::Items;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-const RANKED_SOLO: i64 = 420;
+pub const RANKED_SOLO: i64 = 420;
+pub const ARAM: i64 = 450;
+/// With this many ranked matches a patch stands on its own. Until then the one before it counts too.
+const ENOUGH: u64 = 30_000;
+/// The only role in ARAM.
+const ANY: &str = "ANY";
 const SHORTEST_SECONDS: i64 = 300;
 const ROLES: [&str; 5] = ["TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY"];
 const START_ENDS_AT: i64 = 60_000;
@@ -13,13 +18,13 @@ const START_ENDS_AT: i64 = 60_000;
 const KEPT: usize = 200;
 /// The kinds of combinations, with how many of each go into the result.
 const KINDS: [(&str, usize); 8] = [
-    ("runes", 5),
+    ("runes", 8),
     ("spells", 3),
     ("start", 3),
     ("boots", 3),
-    ("core", 5),
+    ("core", 8),
     ("late", 8),
-    ("skills", 3),
+    ("skills", 5),
     ("versus", usize::MAX),
 ];
 
@@ -57,17 +62,18 @@ fn patch_of(version: &str) -> Option<(u32, u32)> {
     Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
 }
 
-/// The patch of a match, if it is one that counts.
-pub fn countable_patch(game: &Value) -> Option<(u32, u32)> {
+/// The patch and queue of a match, if it is one that counts.
+fn countable(game: &Value) -> Option<((u32, u32), i64)> {
     let info = &game["info"];
     let players = list(&info["participants"]);
-    let counts = info["queueId"].as_i64() == Some(RANKED_SOLO)
+    let queue = info["queueId"].as_i64()?;
+    let counts = matches!(queue, RANKED_SOLO | ARAM)
         && info["gameDuration"].as_i64()? >= SHORTEST_SECONDS
         && players.len() == 10
         && players
             .iter()
             .all(|player| player["gameEndedInEarlySurrender"] != true);
-    counts.then(|| patch_of(info["gameVersion"].as_str()?))?
+    counts.then(|| Some((patch_of(info["gameVersion"].as_str()?)?, queue)))?
 }
 
 /// What one player bought, in order, without the purchases and sales that were undone.
@@ -186,17 +192,44 @@ fn runes(perks: &Value) -> Option<Vec<i64>> {
     Some(runes)
 }
 
+/// The totals of one kind of match.
+#[derive(Default)]
+struct Board {
+    matches: u64,
+    bans: BTreeMap<String, u64>,
+    champions: BTreeMap<String, BTreeMap<String, Role>>,
+}
+
+struct Patch {
+    number: (u32, u32),
+    ranked: Board,
+    aram: Board,
+    /// The matches that were counted.
+    seen: BTreeSet<String>,
+}
+
+/// What to do with a match, before its timeline is fetched.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Verdict {
+    Count,
+    Skip,
+    /// Older than what is counted, and so are the matches before it.
+    TooOld,
+}
+
 pub struct Count {
     pub platform: String,
     pub tier: String,
-    patch: Option<(u32, u32)>,
-    pub matches: u64,
-    bans: BTreeMap<String, u64>,
-    champions: BTreeMap<String, BTreeMap<String, Role>>,
-    /// Matches of this patch that were counted, and others that need not be asked for again.
-    seen: BTreeSet<String>,
-    /// Where in the list of players to go on: page and division.
+    /// At most two, the newest first.
+    patches: Vec<Patch>,
+    /// Matches that do not count and need not be asked for again.
+    skipped: BTreeSet<String>,
+    /// Where in the list of players to go on: page and group.
     pub place: (u32, u32),
+}
+
+fn patch_name((major, minor): (u32, u32)) -> String {
+    format!("{major}.{minor}")
 }
 
 impl Count {
@@ -204,48 +237,94 @@ impl Count {
         Self {
             platform: platform.to_owned(),
             tier: tier.to_owned(),
-            patch: None,
-            matches: 0,
-            bans: BTreeMap::new(),
-            champions: BTreeMap::new(),
-            seen: BTreeSet::new(),
+            patches: Vec::new(),
+            skipped: BTreeSet::new(),
             place: (1, 0),
         }
     }
 
-    pub fn patch(&self) -> Option<String> {
-        self.patch.map(|(major, minor)| format!("{major}.{minor}"))
+    /// The patches that go into the result.
+    fn shown(&self) -> &[Patch] {
+        match self.patches.first() {
+            Some(newest) if newest.ranked.matches >= ENOUGH => &self.patches[..1],
+            _ => &self.patches,
+        }
+    }
+
+    /// Ranked and ARAM matches in the result.
+    pub fn matches(&self) -> (u64, u64) {
+        self.shown().iter().fold((0, 0), |(ranked, aram), patch| {
+            (ranked + patch.ranked.matches, aram + patch.aram.matches)
+        })
+    }
+
+    /// The patches in the result that have matches, such as `16.24 and 16.23`.
+    pub fn patches(&self) -> Vec<String> {
+        self.shown()
+            .iter()
+            .filter(|patch| patch.ranked.matches + patch.aram.matches > 0)
+            .map(|patch| patch_name(patch.number))
+            .collect()
+    }
+
+    pub fn patch_of(game: &Value) -> Option<String> {
+        countable(game).map(|(patch, _)| patch_name(patch))
     }
 
     pub fn seen(&self, id: &str) -> bool {
-        self.seen.contains(id)
+        self.skipped.contains(id) || self.patches.iter().any(|patch| patch.seen.contains(id))
     }
 
-    /// Looks at a match before its timeline is fetched. `false` if it is not to be counted. A
-    /// newer patch starts the count again.
-    pub fn wants(&mut self, id: &str, game: &Value) -> bool {
+    /// Looks at a match before its timeline is fetched. A newer patch pushes out the oldest one.
+    pub fn verdict(&mut self, id: &str, game: &Value) -> Verdict {
         if self.seen(id) {
-            return false;
+            return Verdict::Skip;
         }
-        let patch = countable_patch(game);
-        if patch.is_none() || patch < self.patch {
-            self.seen.insert(id.to_owned());
-            return false;
+        let Some((number, _)) = countable(game) else {
+            self.skipped.insert(id.to_owned());
+            return Verdict::Skip;
+        };
+        let newest = self.patches.first().map(|patch| patch.number);
+        if self.shown().iter().any(|patch| patch.number == number) {
+            return Verdict::Count;
         }
-        if patch > self.patch {
-            let place = self.place;
-            *self = Self::new(&self.platform, &self.tier);
-            self.patch = patch;
-            self.place = place;
+        let patch = Patch {
+            number,
+            ranked: Board::default(),
+            aram: Board::default(),
+            seen: BTreeSet::new(),
+        };
+        // The second one is not always the patch right before the newest, if nothing ran in between.
+        let is_second = self
+            .patches
+            .get(1)
+            .is_none_or(|second| number > second.number);
+        if newest.is_none_or(|newest| number > newest) {
+            self.patches.insert(0, patch);
+            self.patches.truncate(2);
+            self.skipped.clear();
+            return Verdict::Count;
         }
-        true
+        if is_second && self.patches[0].ranked.matches < ENOUGH {
+            self.patches.truncate(1);
+            self.patches.push(patch);
+            return Verdict::Count;
+        }
+        self.skipped.insert(id.to_owned());
+        Verdict::TooOld
     }
 
     /// Adds a match. `false` if it was not counted.
     pub fn add(&mut self, id: &str, game: &Value, timeline: &Value, items: &Items) -> bool {
-        if !self.wants(id, game) {
+        if self.verdict(id, game) != Verdict::Count {
             return false;
         }
+        let Some((number, queue)) = countable(game) else {
+            return false;
+        };
+        let Some(patch) = self.patches.iter_mut().find(|patch| patch.number == number) else {
+            return false;
+        };
         let events: Vec<&Value> = list(&timeline["info"]["frames"])
             .iter()
             .flat_map(|frame| list(&frame["events"]))
@@ -254,10 +333,99 @@ impl Count {
         if events.is_empty() {
             return false;
         }
-        self.seen.insert(id.to_owned());
-        self.matches += 1;
+        patch.seen.insert(id.to_owned());
+        let ranked = queue == RANKED_SOLO;
+        let board = if ranked {
+            &mut patch.ranked
+        } else {
+            &mut patch.aram
+        };
+        board.add(&game["info"], &events, items, ranked);
+        true
+    }
 
-        let info = &game["info"];
+    /// Forgets the rarest combinations, so that the files stay small.
+    pub fn prune(&mut self) {
+        for patch in &mut self.patches {
+            patch.ranked.prune();
+            patch.aram.prune();
+        }
+    }
+
+    /// Everything that is needed to go on later.
+    pub fn work(&self) -> Value {
+        let patches: Vec<Value> = self
+            .patches
+            .iter()
+            .map(|patch| {
+                json!({"number": patch.number, "ranked": patch.ranked.work(),
+                    "aram": patch.aram.work(), "seen": patch.seen})
+            })
+            .collect();
+        json!({
+            "format": 2,
+            "platform": self.platform,
+            "tier": self.tier,
+            "patches": patches,
+            "skipped": self.skipped,
+            "place": self.place,
+        })
+    }
+
+    /// `None` if this is not a file written by `work`.
+    pub fn from_work(mut work: Value) -> Option<Self> {
+        if work["format"] != 2 {
+            return None;
+        }
+        let mut take = |name: &str| work[name].take();
+        let Value::Array(patches) = take("patches") else {
+            return None;
+        };
+        Some(Self {
+            platform: serde_json::from_value(take("platform")).ok()?,
+            tier: serde_json::from_value(take("tier")).ok()?,
+            skipped: serde_json::from_value(take("skipped")).ok()?,
+            place: serde_json::from_value(take("place")).ok()?,
+            patches: patches
+                .into_iter()
+                .map(|mut patch| {
+                    Some(Patch {
+                        number: serde_json::from_value(patch["number"].take()).ok()?,
+                        ranked: Board::from_work(patch["ranked"].take())?,
+                        aram: Board::from_work(patch["aram"].take())?,
+                        seen: serde_json::from_value(patch["seen"].take()).ok()?,
+                    })
+                })
+                .collect::<Option<_>>()?,
+        })
+    }
+
+    /// The file that Pinkpoint reads.
+    pub fn result(&self, updated: u64) -> Value {
+        let (mut ranked, mut aram) = (Board::default(), Board::default());
+        for patch in self.shown() {
+            ranked.join(&patch.ranked);
+            aram.join(&patch.aram);
+        }
+        let patches = self.patches();
+        json!({
+            "format": 1,
+            "platform": self.platform,
+            "tier": self.tier,
+            "patch": patches.first().cloned().unwrap_or_default(),
+            "patches": patches,
+            "updated": updated,
+            "matches": ranked.matches,
+            "bans": ranked.bans,
+            "champions": ranked.result(),
+            "aram": {"matches": aram.matches, "champions": aram.result()},
+        })
+    }
+}
+
+impl Board {
+    fn add(&mut self, info: &Value, events: &[&Value], items: &Items, ranked: bool) {
+        self.matches += 1;
         let banned: HashSet<i64> = list(&info["teams"])
             .iter()
             .flat_map(|team| list(&team["bans"]))
@@ -270,9 +438,13 @@ impl Count {
 
         let players = list(&info["participants"]);
         for player in players {
-            let position = player["teamPosition"].as_str().unwrap_or_default();
+            let position = if ranked {
+                player["teamPosition"].as_str().unwrap_or_default()
+            } else {
+                ANY
+            };
             let champion = player["championId"].as_i64().unwrap_or(0);
-            if !ROLES.contains(&position) || champion <= 0 {
+            if (ranked && !ROLES.contains(&position)) || champion <= 0 {
                 continue;
             }
             let won = player["win"] == true;
@@ -317,21 +489,46 @@ impl Count {
             if let [Some(one), Some(two)] = spells.map(Value::as_i64) {
                 count("spells", numbers(&[one.min(two), one.max(two)]));
             }
+            // Nobody has a lane in ARAM.
             let opponent = players
                 .iter()
                 .find(|other| {
-                    other["teamId"] != player["teamId"] && other["teamPosition"] == position
+                    ranked
+                        && other["teamId"] != player["teamId"]
+                        && other["teamPosition"] == position
                 })
                 .and_then(|other| other["championId"].as_i64());
             if let Some(opponent) = opponent {
                 count("versus", opponent.to_string());
             }
         }
-        true
     }
 
-    /// Forgets the rarest combinations, so that the files stay small.
-    pub fn prune(&mut self) {
+    fn join(&mut self, other: &Self) {
+        let sum = |to: &mut Tally, from: &Tally| {
+            to[0] += from[0];
+            to[1] += from[1];
+        };
+        self.matches += other.matches;
+        for (id, bans) in &other.bans {
+            *self.bans.entry(id.clone()).or_default() += bans;
+        }
+        for (id, roles) in &other.champions {
+            for (name, role) in roles {
+                let champion = self.champions.entry(id.clone()).or_default();
+                let to = champion.entry(name.clone()).or_default();
+                sum(&mut to.total, &role.total);
+                for (kind, combinations) in &role.kinds {
+                    let kind = to.kinds.entry(kind.clone()).or_default();
+                    for (key, tally) in combinations {
+                        sum(kind.entry(key.clone()).or_default(), tally);
+                    }
+                }
+            }
+        }
+    }
+
+    fn prune(&mut self) {
         for role in self.champions.values_mut().flat_map(BTreeMap::values_mut) {
             for (name, combinations) in &mut role.kinds {
                 if name == "versus" || combinations.len() <= KEPT {
@@ -346,52 +543,35 @@ impl Count {
         }
     }
 
-    /// Everything that is needed to go on later.
-    pub fn work(&self) -> Value {
-        let champions: Map<String, Value> = self
-            .champions
+    fn each(&self, value: impl Fn(&Role) -> Value) -> Map<String, Value> {
+        let roles = |roles: &BTreeMap<String, Role>| -> Map<String, Value> {
+            roles
+                .iter()
+                .map(|(name, role)| (name.clone(), value(role)))
+                .collect()
+        };
+        self.champions
             .iter()
-            .map(|(id, roles)| {
-                let roles: Map<String, Value> = roles
-                    .iter()
-                    .map(|(name, role)| {
-                        let role = json!({"total": role.total, "kinds": role.kinds});
-                        (name.clone(), role)
-                    })
-                    .collect();
-                (id.clone(), Value::Object(roles))
-            })
-            .collect();
-        json!({
-            "format": 1,
-            "platform": self.platform,
-            "tier": self.tier,
-            "patch": self.patch,
-            "matches": self.matches,
-            "bans": self.bans,
-            "champions": champions,
-            "seen": self.seen,
-            "place": self.place,
-        })
+            .map(|(id, all)| (id.clone(), Value::Object(roles(all))))
+            .collect()
     }
 
-    /// `None` if this is not a file written by `work`.
-    pub fn from_work(mut work: Value) -> Option<Self> {
-        if work["format"] != 1 {
-            return None;
-        }
-        let mut take = |name: &str| work[name].take();
-        let mut count = Self {
-            platform: serde_json::from_value(take("platform")).ok()?,
-            tier: serde_json::from_value(take("tier")).ok()?,
-            patch: serde_json::from_value(take("patch")).ok()?,
-            matches: serde_json::from_value(take("matches")).ok()?,
-            bans: serde_json::from_value(take("bans")).ok()?,
+    fn result(&self) -> Map<String, Value> {
+        self.each(role_result)
+    }
+
+    fn work(&self) -> Value {
+        let champions = self.each(|role| json!({"total": role.total, "kinds": role.kinds}));
+        json!({"matches": self.matches, "bans": self.bans, "champions": champions})
+    }
+
+    fn from_work(mut work: Value) -> Option<Self> {
+        let mut board = Self {
+            matches: serde_json::from_value(work["matches"].take()).ok()?,
+            bans: serde_json::from_value(work["bans"].take()).ok()?,
             champions: BTreeMap::new(),
-            seen: serde_json::from_value(take("seen")).ok()?,
-            place: serde_json::from_value(take("place")).ok()?,
         };
-        let Value::Object(champions) = take("champions") else {
+        let Value::Object(champions) = work["champions"].take() else {
             return None;
         };
         for (id, roles) in champions {
@@ -403,39 +583,14 @@ impl Count {
                     total: serde_json::from_value(role["total"].take()).ok()?,
                     kinds: serde_json::from_value(role["kinds"].take()).ok()?,
                 };
-                count
+                board
                     .champions
                     .entry(id.clone())
                     .or_default()
                     .insert(name, role);
             }
         }
-        Some(count)
-    }
-
-    /// The file that Pinkpoint reads.
-    pub fn result(&self, updated: u64) -> Value {
-        let champions: Map<String, Value> = self
-            .champions
-            .iter()
-            .map(|(id, roles)| {
-                let roles: Map<String, Value> = roles
-                    .iter()
-                    .map(|(name, role)| (name.clone(), role_result(role)))
-                    .collect();
-                (id.clone(), Value::Object(roles))
-            })
-            .collect();
-        json!({
-            "format": 1,
-            "platform": self.platform,
-            "tier": self.tier,
-            "patch": self.patch().unwrap_or_default(),
-            "updated": updated,
-            "matches": self.matches,
-            "bans": self.bans,
-            "champions": champions,
-        })
+        Some(board)
     }
 }
 

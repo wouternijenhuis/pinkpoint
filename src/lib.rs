@@ -6,6 +6,7 @@ pub mod itemsets;
 pub mod league;
 pub mod plans;
 pub mod profile;
+pub mod statistics;
 pub mod store;
 pub mod tint;
 pub mod update;

@@ -9,6 +9,8 @@ mod assets;
 #[cfg(windows)]
 mod companion;
 #[cfg(windows)]
+mod counter;
+#[cfg(windows)]
 mod gdi;
 #[cfg(windows)]
 mod http;

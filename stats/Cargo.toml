@@ -1,6 +1,6 @@
 [package]
 name = "pinkpoint-stats"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
 description = "Counts League of Legends win rates, builds and counters for private use"
@@ -13,7 +13,14 @@ publish = false
 serde_json = "1"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.101", features = ["Win32_Networking_WinHttp"] }
+windows-sys = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Networking_WinHttp",
+    "Win32_Security",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Threading",
+] }
 
 [profile.release]
 opt-level = "s"

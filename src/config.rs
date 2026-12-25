@@ -127,6 +127,8 @@ pub struct Config {
     pub companion: bool,
     /// Whether to ask GitHub for a newer version once a day.
     pub updates: bool,
+    /// Whether the separate program counts win rates while Pinkpoint runs.
+    pub counting: bool,
     /// In the order of `Panel::ALL`.
     pub panels: [PanelChoice; Panel::ALL.len()],
     /// In the order of `Hotkey::ALL`. `None` if there is no key for it.
@@ -143,6 +145,7 @@ impl Default for Config {
             shape: Shape::Point,
             companion: false,
             updates: true,
+            counting: false,
             panels: [PanelChoice::default(); Panel::ALL.len()],
             hotkeys: [Some('H'), Some('N')],
             games: vec![LEAGUE.to_owned()],
@@ -173,6 +176,7 @@ impl Config {
                 }
                 "companion" => config.companion = value == "true",
                 "updates" => config.updates = value != "false",
+                "counting" => config.counting = value == "true",
                 key if key.starts_with("panel.") => {
                     if let Some(index) = Panel::ALL.iter().position(|p| p.name() == &key[6..]) {
                         config.panels[index].shown = value != "false";
@@ -220,12 +224,13 @@ impl Config {
 
     pub fn to_text(&self) -> String {
         let mut text = format!(
-            "enabled={}\ncolour={}\nshape={}\ncompanion={}\nupdates={}\n",
+            "enabled={}\ncolour={}\nshape={}\ncompanion={}\nupdates={}\ncounting={}\n",
             self.enabled,
             self.colour.name(),
             self.shape.name(),
             self.companion,
-            self.updates
+            self.updates,
+            self.counting
         );
         for (panel, choice) in Panel::ALL.iter().zip(&self.panels) {
             text.push_str(&format!("panel.{}={}\n", panel.name(), choice.shown));
@@ -297,6 +302,7 @@ mod tests {
             shape: Shape::Target,
             companion: true,
             updates: false,
+            counting: true,
             games: vec![LEAGUE.to_owned(), "Döta=2.exe".to_owned()],
             ..config
         };
