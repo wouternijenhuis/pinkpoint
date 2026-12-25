@@ -1,0 +1,6 @@
+{
+  "files": [
+    {"path": "Cargo.toml", "type": "cargo"},
+    {"path": "Cargo.lock", "type": "cargo-lock", "crates": ["pinkpoint"]}
+  ]
+}
