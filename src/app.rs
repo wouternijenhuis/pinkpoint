@@ -30,10 +30,10 @@ use windows_sys::Win32::UI::Shell::NIN_BALLOONUSERCLICK;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EVENT_SYSTEM_FOREGROUND,
     GetForegroundWindow, GetMessageW, MSG, PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage,
-    RegisterClassW, RegisterWindowMessageW, SPI_SETCURSORS, TranslateMessage,
+    RegisterClassW, RegisterWindowMessageW, SPI_SETCURSORS, SetTimer, TranslateMessage,
     WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_COMMAND, WM_DESTROY, WM_DISPLAYCHANGE,
     WM_ENDSESSION, WM_HOTKEY, WM_LBUTTONUP, WM_NULL, WM_QUIT, WM_RBUTTONUP, WM_SETTINGCHANGE,
-    WNDCLASSW, WS_POPUP,
+    WM_TIMER, WNDCLASSW, WS_POPUP,
 };
 use windows_sys::w;
 
@@ -43,6 +43,9 @@ const LEAGUE_CLIENT: &str = "LeagueClientUx.exe";
 /// Numbers of the hotkeys. Those of the panels are counted up from the second one.
 const CURSOR_KEY: i32 = 1;
 const PANEL_KEYS: i32 = 2;
+
+/// How often to look which window is in front, in milliseconds.
+const LOOK_EVERY: u32 = 1000;
 
 struct App {
     window: HWND,
@@ -291,6 +294,7 @@ pub fn run() {
     foreground_changed();
     // SAFETY: the callback is a plain function and runs on this thread's message loop.
     unsafe {
+        SetTimer(window, 1, LOOK_EVERY, None);
         RegisterHotKey(
             window,
             CURSOR_KEY,
@@ -387,10 +391,7 @@ fn message_loop() {
                     TranslateMessage(&message);
                     DispatchMessageW(&message);
                 }
-                // A closing game does not always cause a foreground event.
-                if with_app(|app| app.front_window) != Some(GetForegroundWindow()) {
-                    foreground_changed();
-                }
+                look_again();
                 with_app(|app| {
                     if app.game_active() {
                         app.overlay.follow();
@@ -445,6 +446,15 @@ fn foreground_changed() {
         apply_system_cursors();
     }
     update_panels();
+}
+
+/// A game that starts or closes does not always cause a foreground event, or causes it while no
+/// window is in front yet.
+fn look_again() {
+    // SAFETY: takes no parameters.
+    if with_app(|app| app.front_window) != Some(unsafe { GetForegroundWindow() }) {
+        foreground_changed();
+    }
 }
 
 fn update_panels() {
@@ -756,6 +766,7 @@ unsafe extern "system" fn window_proc(
         }),
         // The hook skips our own windows, and the panel must not cover this one.
         window::WM_IN_FRONT => foreground_changed(),
+        WM_TIMER => look_again(),
         WM_COMMAND => command(window, wparam & 0xffff),
         WM_HOTKEY if wparam == CURSOR_KEY as usize => command(window, tray::ID_ENABLED),
         WM_HOTKEY => {
