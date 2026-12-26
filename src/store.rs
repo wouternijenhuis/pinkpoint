@@ -20,6 +20,16 @@ pub struct Store {
     data: Value,
 }
 
+/// The accounts in the folder.
+pub fn accounts(folder: &Path) -> Vec<String> {
+    let files = fs::read_dir(folder).into_iter().flatten().flatten();
+    files
+        .map(|entry| entry.path())
+        .filter(|file| file.extension().is_some_and(|kind| kind == "json"))
+        .filter_map(|file| Some(file.file_stem()?.to_str()?.to_owned()))
+        .collect()
+}
+
 impl Store {
     /// `None` if the account number is not usable as a file name.
     pub fn open(folder: &Path, puuid: &str) -> Option<Self> {
@@ -200,6 +210,73 @@ impl Store {
         self.save_if_changed(&before);
     }
 
+    /// When League last told about this account, give or take a few minutes.
+    pub fn seen(&self) -> Option<i64> {
+        self.data["seen"].as_i64()
+    }
+
+    pub fn set_seen(&mut self, now: i64) {
+        // The file is not written for every look.
+        if now - self.seen().unwrap_or(0) > 5 * 60 * 1000 {
+            let before = self.data.clone();
+            self.data["seen"] = json!(now);
+            self.save_if_changed(&before);
+        }
+    }
+
+    /// Changes that go into League when this account opens, oldest first.
+    pub fn waiting(&self) -> Vec<Value> {
+        self.data["waiting"].as_array().cloned().unwrap_or_default()
+    }
+
+    /// Adds a change, or replaces the one with the same `id`.
+    pub fn wait_with(&mut self, change: Value) {
+        self.edit_waiting(|all| {
+            all.retain(|one| one["id"] != change["id"]);
+            all.push(change);
+        });
+    }
+
+    /// Takes a change off the list, unless it was replaced by a newer one.
+    pub fn stop_waiting(&mut self, id: &str, at: Option<i64>) {
+        self.edit_waiting(|all| {
+            all.retain(|one| one["id"] != id || at.is_some_and(|at| one["at"] != at));
+        });
+    }
+
+    /// Notes that League refused a change. Without a reason it is tried a few times more.
+    pub fn waiting_failed(&mut self, id: &str, at: Option<i64>, reason: Option<&str>) {
+        const TRIES: i64 = 3;
+        self.edit_waiting(|all| {
+            for one in all.iter_mut().filter(|one| one["id"] == id) {
+                if at.is_some_and(|at| one["at"] != at) {
+                    continue;
+                }
+                let tries = one["tries"].as_i64().unwrap_or(0) + 1;
+                one["tries"] = json!(tries);
+                let gave_up = (tries >= TRIES).then_some("League did not take this");
+                one["problem"] = json!(reason.or(gave_up));
+            }
+        });
+    }
+
+    pub fn try_waiting_again(&mut self, id: &str) {
+        self.edit_waiting(|all| {
+            for one in all.iter_mut().filter(|one| one["id"] == id) {
+                one["tries"] = json!(0);
+                one["problem"] = Value::Null;
+            }
+        });
+    }
+
+    fn edit_waiting(&mut self, edit: impl FnOnce(&mut Vec<Value>)) {
+        let before = self.data.clone();
+        let mut all = self.waiting();
+        edit(&mut all);
+        self.data["waiting"] = json!(all);
+        self.save_if_changed(&before);
+    }
+
     /// Number and name of the rune page that Pinkpoint made for this account.
     pub fn rune_page(&self) -> Option<(i64, String)> {
         let page = &self.data["rune_page"];
@@ -342,6 +419,32 @@ mod tests {
         assert_eq!(Store::open(&folder, "abc").unwrap().goals(), good);
         store.set_goals(&json!([])).unwrap();
         assert_eq!(store.goals(), json!([]));
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_change_waits_with_its_own_account() {
+        let folder = folder("waiting");
+        let mut one = Store::open(&folder, "one").unwrap();
+        one.wait_with(json!({"id": "a", "at": 1}));
+        one.wait_with(json!({"id": "a", "at": 2}));
+        one.wait_with(json!({"id": "b", "at": 3}));
+        assert!(Store::open(&folder, "two").unwrap().waiting().is_empty());
+        // What was sent is an older version, so the newer one still waits.
+        one.stop_waiting("a", Some(1));
+        assert_eq!(one.waiting().len(), 2);
+        one.stop_waiting("a", Some(2));
+        for _ in 0..2 {
+            one.waiting_failed("b", Some(3), None);
+            assert!(one.waiting()[0]["problem"].is_null());
+        }
+        one.waiting_failed("b", Some(3), None);
+        assert!(Store::open(&folder, "one").unwrap().waiting()[0]["problem"].is_string());
+        one.try_waiting_again("b");
+        assert!(one.waiting()[0]["problem"].is_null());
+        one.stop_waiting("b", None);
+        assert!(one.waiting().is_empty());
+        assert_eq!(accounts(&folder), ["one"]);
         fs::remove_dir_all(folder).unwrap();
     }
 

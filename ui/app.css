@@ -44,6 +44,20 @@ main:focus, [tabindex="-1"]:focus { outline: none; }
 #rail .grow { flex: 1; }
 #rail .state { padding: 8px 2px 0; text-align: center; font-size: 12px; line-height: 16px; color: var(--quiet); }
 
+#account { display: grid; justify-items: center; gap: 4px; padding: 6px 2px; margin-bottom: 8px; border: 0; border-radius: 8px; background: none; font-size: 12px; line-height: 16px; min-width: 0; }
+#account .cut { max-width: 60px; }
+#account:hover { background: var(--raised); }
+#accounts { position: fixed; inset: 8px auto auto 80px; margin: 0; width: min(400px, calc(100vw - 96px)); max-height: calc(100vh - 16px); overflow-y: auto; padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--text); box-shadow: 0 16px 48px rgb(0 0 0 / .6); }
+#accounts:popover-open { display: grid; gap: 12px; }
+.account { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 12px; width: 100%; padding: 8px; border: 0; border-radius: 8px; background: none; text-align: left; }
+.account .small { white-space: normal; }
+.account:hover { background: var(--raised); }
+.account[aria-current] { background: var(--raised); box-shadow: inset 3px 0 var(--pink); }
+.face.layers { display: grid; place-items: center; background: var(--raised); }
+.layers svg { width: 22px; height: 22px; fill: none; stroke: var(--pink); stroke-width: 1.75; stroke-linejoin: round; }
+.together { display: grid; gap: 6px; }
+.face.small-face { width: 24px; height: 24px; }
+
 /* Pages */
 main { overflow-y: auto; overflow-x: hidden; min-width: 0; scrollbar-gutter: stable; }
 .page { max-width: 1640px; margin: 0 auto; padding: 0 24px 48px; display: grid; gap: 24px; }

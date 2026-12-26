@@ -1,7 +1,7 @@
 //! Watches League from a separate thread, so a slow answer never delays the cursor.
 
 use crate::assets::Assets;
-use crate::lcu::{Client, Lcu, now};
+use crate::lcu::{self, Client, Lcu, Unsent, now};
 use crate::panel::Item;
 use crate::picture::{self, Picture};
 use crate::shell;
@@ -133,6 +133,7 @@ impl Companion {
         let (commands, inbox) = channel();
         let view = Arc::new(Mutex::new(View::Nothing));
         let shared = view.clone();
+        lcu::back_up_accounts();
         let lcu = Arc::new(Lcu::new(enabled));
         let connection = lcu.clone();
         let assets = Arc::new(Assets::new(lcu.clone()));
@@ -222,6 +223,9 @@ fn newest(profile: &Value) -> Option<i64> {
 /// Without a word from League, a game that did not appear by now is not coming.
 const LONGEST_LOADING: Duration = Duration::from_secs(600);
 
+/// How long the background work rests, also when nobody looks at the window.
+const CATCH_UP: Duration = Duration::from_secs(20);
+
 struct League {
     lcu: Arc<Lcu>,
     client: Option<Client>,
@@ -255,6 +259,8 @@ struct League {
     loading: Option<(View, Instant)>,
     /// League said that the game starts, so champion select is over.
     starting: bool,
+    /// When the background work was last started.
+    caught_up: Option<Instant>,
     /// When this champion select began. `None` outside of it.
     draft_began: Option<i64>,
 }
@@ -286,6 +292,7 @@ impl League {
             pickable: None,
             loading: None,
             starting: false,
+            caught_up: None,
             draft_began: None,
         }
     }
@@ -297,6 +304,7 @@ impl League {
             self.champions = Value::Null;
             self.pick = None;
             self.remembered = false;
+            self.caught_up = None;
         }
         let phase = self.lcu.get("/lol-gameflow/v1/gameflow-phase");
         let phase = phase.as_ref().and_then(Value::as_str);
@@ -351,6 +359,10 @@ impl League {
                 {
                     self.remembered = phase != "EndOfGame" || newest != self.newest;
                     self.newest = newest;
+                }
+                if self.caught_up.is_none_or(|at| at.elapsed() > CATCH_UP) {
+                    self.caught_up = Some(Instant::now());
+                    self.lcu.catch_up(&self.assets);
                 }
                 View::Waiting {
                     text: "Runes appear in champion select",
@@ -647,10 +659,30 @@ pub fn save_setup(lcu: &Lcu, id: i64, champion: &str, page: &RunePage) -> String
         return "League is not open, so nothing was saved".to_owned();
     }
     let runes = save_runes(lcu, champion, page);
+    // This click is newer than what was still waiting.
+    if let Some(puuid) = lcu.last_puuid() {
+        lcu.with_store(&puuid, |store| store.stop_waiting("runes", None));
+    }
     if save_spells(lcu, id, &page.spells).is_some() {
         format!("{runes}. Spells are set")
     } else {
         runes
+    }
+}
+
+/// Saves a rune page that waited for its account.
+pub fn send_runes(lcu: &Lcu, puuid: &str, change: &Value) -> Result<(), Unsent> {
+    let _alone = lcu.saving.lock().unwrap_or_else(PoisonError::into_inner);
+    let page =
+        RunePage::from_window(&change["page"]).ok_or(Unsent::Never("This page is not complete"))?;
+    let ready = |path| lcu.get(path).is_some();
+    if !lcu.is_open(puuid) || !ready("/lol-perks/v1/pages") || !ready("/lol-perks/v1/inventory") {
+        return Err(Unsent::NotNow);
+    }
+    match try_save(lcu, change["name"].as_str().unwrap_or(""), &page) {
+        Some(Some(_)) => Ok(()),
+        Some(None) => Err(Unsent::Never("No free rune page in League")),
+        None => Err(lcu.refused(puuid)),
     }
 }
 

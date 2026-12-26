@@ -1,6 +1,6 @@
 // The first page: the evening so far, with the most played champion behind it.
 
-import { app, h, api, picture, championName, scene, rankText, record, wins, losses, counted, count, sum, kda, kdaText, thousands, rate, day, panel, meter, nothingYet } from "./core.js";
+import { app, h, api, picture, championName, scene, rankText, record, wins, losses, counted, count, sum, kda, kdaText, thousands, rate, day, panel, meter, nothingYet, seenText } from "./core.js";
 import { recentRow } from "./matches.js";
 import { chart } from "./chart.js";
 import { people } from "./duos.js";
@@ -39,14 +39,15 @@ export const favourite = (games) => {
 
 export function homeView(tools, lobby) {
   const me = app.me;
-  if (!me?.name || (me.state === "off" && !me.matches.length)) return lobby ? h("div", { className: "page plain" }, lobby) : nothingYet(tools.turnOn);
+  if (!me?.name || (app.playing.state === "off" && !me.matches.length)) return lobby ? h("div", { className: "page plain" }, lobby) : nothingYet(tools.turnOn);
   const games = counted(me.matches);
   const recent = games.slice(0, 20);
   const [solo, flex] = me.ranks || [];
   const main = solo?.tier || !flex?.tier ? solo : flex;
   const second = main === solo ? flex : solo;
   const top = scene(favourite(games), "home",
-    h("p", { className: "row" }, picture("profile", me.icon, "face middle"), h("span", null, h("b", null, me.name), h("span", { className: "quiet" }, ` #${me.tag} · Level ${me.level}`))),
+    h("p", { className: "row" }, !me.all && [picture("profile", me.icon, "face middle"), h("span", null, h("b", null, me.name), h("span", { className: "quiet" }, ` #${me.tag} · Level ${me.level}`))]),
+    me.all && h("h1", { className: "giant" }, "All accounts"), me.all && h("ul", { className: "together" }, app.playing.accounts.map((one) => { const rank = one.ranks.find((two) => two.tier); return h("li", { className: "row tight" }, picture("profile", one.icon, "face small-face"), h("b", null, one.name), h("span", { className: "quiet" }, rank ? `${rankText(rank)}, ${rank.lp} LP` : "Unranked")); })),
     main && h("div", null, h("h1", { className: "giant" }, rankText(main), main.tier && h("span", { className: "title" }, `  ${main.lp} LP`)),
       h("p", null, `${main.name} · ${record(main)}`),
       second?.tier && h("p", { className: "quiet" }, `${second.name} · ${rankText(second)} ${second.lp} LP · ${record(second)}`)),
@@ -54,15 +55,15 @@ export function homeView(tools, lobby) {
       h("div", { className: "pins", role: "img", "aria-label": `Last ${recent.length} matches, newest first: ${recent.map((game) => game.result).join(", ")}` },
         recent.map((game) => h("i", { className: game.result === "Win" ? "w" : "l", title: `${game.result}, ${championName(game.champion)}` }))),
       h("p", null, `${wins(recent)}W ${losses(recent)}L`, h("span", { className: "quiet" }, " · newest first"))));
-  const note = me.state === "off" ? h("div", { className: "note" }, h("span", { className: "grow" }, "The League companion is off, so nothing here updates."), h("button", { className: "button main", onclick: tools.turnOn }, "Turn on"))
-    : me.state === "closed" ? h("div", { className: "note" }, "League is closed. You see the matches saved on this PC.") : null;
+  const note = app.playing.state === "off" ? h("div", { className: "note" }, h("span", { className: "grow" }, "The League companion is off, so nothing here updates."), h("button", { className: "button main", onclick: tools.turnOn }, "Turn on"))
+    : app.playing.state === "closed" ? h("div", { className: "note" }, `League is closed. You see what is saved on this PC${me.seen ? `, from ${seenText(me.seen)}` : ""}.`) : null;
   const mastery = h("div", { className: "stack" });
   fillMastery(mastery);
   return h("div", { className: "page" }, top, note, lobby, h("div", { className: "columns" },
     h("div", { className: "stack" }, tonight(session(games)), h("section", { className: "stack" },
       h("div", { className: "row apart" }, h("h2", null, "Recent matches"), h("a", { className: "link", href: "#matches" }, "All matches")),
       me.matches.length ? h("div", { className: "recent" }, me.matches.filter((game) => !game.custom).slice(0, 8).map(recentRow)) : h("p", { className: "quiet" }, "Play a game and it appears here."))),
-    h("div", { className: "stack" }, climb(me.history || [], solo?.tier ? "Solo" : "Flex"), pool(games), mastery, mates(me.matches, tools))));
+    h("div", { className: "stack" }, !me.all && climb(me.history || [], solo?.tier ? "Solo" : "Flex"), pool(games), mastery, mates(me.matches, tools))));
 }
 
 function tonight(games) {
@@ -102,12 +103,12 @@ function pool(games) {
 let mastery = { of: "", all: null };
 
 async function fillMastery(place) {
-  if (app.me?.state !== "on") return;
+  if (!app.me?.puuid) return;
   // It changes with every game and with another account.
   const of = `${app.me.puuid}/${app.me.matches[0]?.id}`;
-  const all = mastery.of === of ? mastery.all : await api("mastery");
+  const all = mastery.of === of ? mastery.all : await api(`mastery/${app.me.puuid}`);
   if (all) mastery = { of, all };
-  if (!all?.length) return;
+  if (!all?.length || !of.startsWith(`${app.me.puuid}/`)) return;
   place.replaceChildren(panel("Mastery", h("ul", { className: "lines" }, all.slice(0, 5).map((one) => h("li", null, picture("champion", one.champion, "face middle"),
     h("a", { className: "link grow", href: `#champions/${one.champion}` }, championName(one.champion)), h("span", { className: "quiet" }, `Level ${one.level}`), h("b", null, thousands(one.points)))))));
 }

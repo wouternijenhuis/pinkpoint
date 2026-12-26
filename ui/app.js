@@ -8,6 +8,7 @@ import * as tiers from "./tiers.js";
 import * as builds from "./builds.js";
 import * as progress from "./progress.js";
 import * as players from "./players.js";
+import * as accounts from "./accounts.js";
 import * as settings from "./settings.js";
 import { leavePlan } from "./plan.js";
 
@@ -38,15 +39,15 @@ function drawRail() {
   const link = ([id, label, path], index) => h("a", { href: `#${id}`, id: `rail-${id}`, "aria-current": id === page ? "page" : null, title: `Alt+${index + 1}` },
     h("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" }, h("path", { d: path })), h("span", null, id === "now" && text ? text : label, id === "now" && h("time", { "aria-hidden": "true" })), id === "now" && text && h("span", { className: "point", "aria-hidden": "true" }),
     id === "settings" && newer && [h("span", { className: "point", "aria-hidden": "true" }), h("span", { className: "hidden" }, `, version ${newer} is ready`)]);
-  const state = { on: "League is open", closed: "League is closed", off: "Companion is off" }[app.me?.state] || "";
-  const state_ = JSON.stringify([page, text, state, newer]);
+  const state = { on: "League is open", closed: "League is closed", off: "Companion is off" }[app.playing?.state] || "";
+  const state_ = JSON.stringify([page, text, state, newer, app.me?.puuid, app.me?.name, app.me?.icon, app.playing?.accounts?.length]);
   const rail = document.getElementById("rail");
   // Only this text changes each second, so nobody loses the focus or a click.
   const time = () => { rail.querySelector("time").textContent = now.left() && ` ${now.left()}`; };
   if (rail.dataset.shown === state_) return time();
   rail.dataset.shown = state_;
   const kept = rail.contains(document.activeElement) && document.activeElement.id;
-  rail.replaceChildren(...PAGES.slice(0, -1).map(link), h("span", { className: "grow" }), link(PAGES.at(-1), PAGES.length - 1), h("p", { className: "state" }, state));
+  rail.replaceChildren(...[accounts.button()].filter(Boolean), ...PAGES.slice(0, -1).map(link), h("span", { className: "grow" }), link(PAGES.at(-1), PAGES.length - 1), h("p", { className: "state" }, state));
   time();
   if (kept) document.getElementById(kept)?.focus();
 }
@@ -74,7 +75,7 @@ function draw() {
   }
   shown = location.hash;
   drawRail();
-  ({ now: () => now.draw(tools), matches: () => matches.draw(tools), champions: () => champions.draw(tools, id, more), tiers: () => tiers.draw(tools, id), players: () => players.draw(tools), builds: builds.draw, progress: () => progress.draw(tools), settings: () => settings.draw(tools) })[page]();
+  ({ now: () => now.draw(tools), matches: () => matches.draw(tools), champions: () => champions.draw(tools, id, more), tiers: () => tiers.draw(tools, id), players: () => players.draw(tools), builds: () => builds.draw(tools), progress: () => progress.draw(tools), settings: () => settings.draw(tools) })[page]();
   if (same) {
     main.scrollTop = scroll[0];
     const list = main.querySelector(".keep");
@@ -94,12 +95,13 @@ async function openPlayer(puuid) {
     location.hash = "#matches";
     return;
   }
+  if (accounts.isOwn(puuid)) return accounts.choose(puuid);
   tell("Loading the player…", true);
   const mine = ++asked;
   const answer = await api(`profile/${encodeURIComponent(puuid)}`);
   if (mine !== asked) return tell("");
   if (answer?.private) return tell("This player hides their profile in League");
-  if (!answer) return tell(app.me?.state === "on" ? "League does not show this player" : "Open League to see other players");
+  if (!answer) return tell(app.playing?.state === "on" ? "League does not show this player" : "This player is not saved yet. Open League to see them");
   tell("");
   app.other = answer;
   matches.reset();
@@ -133,20 +135,37 @@ async function refresh() {
   const mine = ++refreshed;
   const answer = await api("profile");
   if (!answer || mine !== refreshed) return;
-  const text = JSON.stringify(answer);
+  const view = await accounts.view(answer);
+  if (mine !== refreshed) return;
+  const text = JSON.stringify([answer, view === answer ? null : view]);
   const nameless = !Object.keys(app.catalog).length;
   if (text === profileBefore && !nameless) return;
-  const switched = app.me && app.me.state !== answer.state;
+  const switched = app.playing && app.playing.state !== answer.state;
+  const another = app.me && (app.me.puuid !== view.puuid || app.me.all !== view.all);
+  const waited = JSON.stringify(app.me?.waiting) !== JSON.stringify(view.waiting);
+  accounts.tellSent(app.playing, answer);
   profileBefore = text;
-  app.me = answer;
+  app.me = view;
+  app.playing = answer;
+  if (another) {
+    if (app.other) goHome();
+    matches.reset();
+  }
   if (switched || nameless) {
     app.catalog = await api("catalog") || app.catalog;
     if (mine !== refreshed) return void (profileBefore = "");
   }
   drawRail();
   const [page] = route();
-  if (page === "now" || page === "progress" || (page === "builds" && switched) || (!app.other && (page === "matches" || page === "champions")) || (nameless && page !== "settings")) draw();
+  if (page === "now" || page === "progress" || (page === "builds" && (switched || waited)) || another || (page === "settings" && switched) || (!app.other && (page === "matches" || page === "champions")) || (nameless && page !== "settings")) draw();
 }
+
+accounts.onPick(async () => {
+  await refresh();
+  if (app.other) goHome();
+  say(`${app.me.name} is shown`);
+  document.getElementById("account")?.focus();
+});
 
 async function look() {
   const live = await api("live");
@@ -154,6 +173,8 @@ async function look() {
   const over = app.live?.kind === "game" && live.kind !== "game";
   const began = ["draft", "loading", "game"].includes(live.kind) && app.live?.kind !== live.kind;
   app.live = live;
+  // The game is about the account that plays it.
+  if ((began || over) && accounts.follow()) refresh();
   now.follow(live);
   drawRail();
   if (live.show_update) location.hash = "#settings";
@@ -174,7 +195,7 @@ addEventListener("keydown", (event) => {
   if (event.altKey && PAGES[event.key - 1]) {
     event.preventDefault();
     location.hash = `#${PAGES[event.key - 1][0]}`;
-  } else if (event.key === "Escape") {
+  } else if (event.key === "Escape" && !document.querySelector(":popover-open")) {
     if (route()[0] === "matches" && matches.closeDetail()) return;
     if (app.other) goHome();
     else if (route()[0] === "champions" && route()[1]) location.hash = "#champions";
@@ -190,11 +211,11 @@ setInterval(() => {
   look();
   if (route()[0] === "settings") settings.follow(tools);
 }, 1000);
-// Looks more often while there is no League, so opening it shows up quickly.
+// Looks more often while there is no League or something waits for it, so a change shows up quickly.
 let passed = 0;
 setInterval(() => {
   passed += 2;
-  if (document.hidden || (app.me?.state === "on" && Object.keys(app.catalog).length && passed < 10)) return;
+  if (document.hidden || (app.playing?.state === "on" && Object.keys(app.catalog).length && !app.playing.waiting?.some((one) => !one.problem) && passed < 10)) return;
   passed = 0;
   refresh();
 }, 2000);

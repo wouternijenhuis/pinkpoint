@@ -2,6 +2,14 @@
 
 The release workflow publishes the part of the version as release notes, and Pinkpoint shows them under **Settings**, **Updates**. So keep each line short and plain.
 
+## 26.12.1
+
+- All your accounts in one place: switch at the top left, or see all of them together.
+- Matches in full, mastery, item sets, abilities, the ladder and players you opened also work while League is closed.
+- Save runes and item sets while League is closed. They go in when that account opens.
+- Remove an account and everything saved about it under **Settings**.
+- A new patch no longer empties the pictures until League is open again.
+
 ## 26.12.0
 
 - New page **Players**: find anybody on your server by Riot ID, look through the ladder and follow players.
