@@ -105,9 +105,10 @@ function often(games) {
 /* Goals */
 
 function goals(all, tools, again) {
+  if (app.me.all) return panel("Your goals", h("p", { className: "quiet" }, "Goals belong to one account. Choose one at the top left to see and change them."));
   const mine = app.me.goals || [];
   const save = async (next, done) => {
-    if (!await api("goals", { account: app.me.puuid, goals: next })) return tell("Your goals did not save. Open League once and try again");
+    if (!await api("goals", { account: app.me.puuid, goals: next })) return tell("Your goals did not save. Try again");
     app.me.goals = next;
     again();
     say(done);

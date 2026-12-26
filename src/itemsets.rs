@@ -53,7 +53,8 @@ pub fn describe(all: &Value) -> Value {
 }
 
 /// `all` with the set from the window added, or replaced if it has the number of one of ours.
-/// Returns the number of the set too. `None` if it is not a usable set.
+/// Returns the number of the set too. `None` if it is not a usable set. A set that was made while
+/// League was closed is `new` and has its number already.
 pub fn with_set(all: &Value, wanted: &Value, now: i64) -> Option<(Value, String)> {
     let title = wanted["title"].as_str()?.trim();
     let champion = wanted["champion"].as_i64().filter(|&id| id > 0)?;
@@ -96,6 +97,7 @@ pub fn with_set(all: &Value, wanted: &Value, now: i64) -> Option<(Value, String)
     }
     let uid = match old {
         Some(index) => sets(all)[index]["uid"].as_str()?.to_owned(),
+        None if wanted["new"] == true && is_ours(wanted) => wanted["uid"].as_str()?.to_owned(),
         None => format!("{MARK}{champion}-{now}"),
     };
     let set = json!({
@@ -129,6 +131,19 @@ pub fn without_set(all: &Value, uid: &str, now: i64) -> Option<Value> {
     changed["itemSets"].as_array_mut()?.remove(index);
     changed["timestamp"] = json!(now);
     Some(changed)
+}
+
+/// `all` with a waiting change made. `None` if the set it is about is no longer there.
+pub fn with_change(all: &Value, change: &Value, now: i64) -> Option<Value> {
+    let set = &change["set"];
+    if change["kind"] == "remove" {
+        return without_set(all, set["uid"].as_str()?, now);
+    }
+    let known = sets(all).iter().any(|one| one["uid"] == set["uid"]);
+    if !known && set["new"] != true {
+        return None;
+    }
+    Some(with_set(all, set, now)?.0)
 }
 
 /// Whether all sets of the player are still in `after`.

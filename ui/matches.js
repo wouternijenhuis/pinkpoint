@@ -1,6 +1,7 @@
 // The list of matches with the details of one beside it.
 
-import { app, main, small, h, api, tell, picture, person, championName, queueName, count, clock, time, perMinute, ratio, kdaText, kda, wins, losses, tone, signed, day, counted, itemRow, select, scene, rankText, record, nothingYet, thousands } from "./core.js";
+import { app, main, small, h, api, tell, picture, person, championName, queueName, count, clock, time, perMinute, ratio, kdaText, kda, wins, losses, tone, signed, day, counted, itemRow, select, scene, rankText, record, nothingYet, thousands, ownerOf, savedLine } from "./core.js";
+import { accountOf } from "./accounts.js";
 import { matchView } from "./match.js";
 import { followButton } from "./players.js";
 
@@ -28,9 +29,12 @@ const filtered = () => (person()?.matches || []).filter((game) =>
   && (!filters.queue || queueName(game.queue) === filters.queue)
   && (!filters.champion || String(game.champion) === filters.champion));
 
+/** Which account played, when all of them are shown. */
+const account = (game) => game.owner && accountOf(game.owner)?.name;
+
 /** What a match is called for somebody who cannot see the row. */
 export const spoken = (game) => [game.result, Number.isInteger(game.lp) && `${signed(game.lp)} LP`, championName(game.champion),
-  game.versus > 0 && `against ${championName(game.versus)}`, queueName(game.queue),
+  account(game) && `on ${account(game)}`, game.versus > 0 && `against ${championName(game.versus)}`, queueName(game.queue),
   `${count(game.kills, "kill")}, ${count(game.deaths, "death")}, ${count(game.assists, "assist")}`,
   `${perMinute(game)} CS per minute`, `${Math.round(game.length / 60)} minutes`, `${day(game.at)} ${time(game.at)}`].filter(Boolean).join(", ");
 
@@ -50,7 +54,7 @@ function row(game) {
     "aria-selected": String(game.id === selected), tabindex: game.id === selected ? "0" : "-1", onclick: () => choose(game.id, true),
   },
     picture("champion", game.champion, "face"), setup(game),
-    h("div", { className: "cut" }, outcome(game), h("p", { className: "quiet small cut" }, `${queueName(game.queue)} · ${clock(game.length)} · ${time(game.at)}`)),
+    h("div", { className: "cut" }, outcome(game), h("p", { className: "quiet small cut" }, game.owner ? `${queueName(game.queue)} · ${account(game)}` : `${queueName(game.queue)} · ${clock(game.length)} · ${time(game.at)}`)),
     h("div", { className: "end" }, h("p", { className: "strong" }, `${game.kills} / ${game.deaths} / ${game.assists}`),
       played && h("p", { className: "quiet small" }, `${perMinute(game)} CS/min`)),
     itemRow(game.items));
@@ -60,7 +64,7 @@ function row(game) {
 export function recentRow(game) {
   return h("a", { className: `match ${side(game)} link-row`, href: `#matches/${game.id}`, "aria-label": spoken(game) },
     picture("champion", game.champion, "face"), setup(game),
-    h("div", { className: "cut" }, outcome(game), h("p", { className: "quiet small cut" }, queueName(game.queue))),
+    h("div", { className: "cut" }, outcome(game), h("p", { className: "quiet small cut" }, [queueName(game.queue), account(game)].filter(Boolean).join(" · "))),
     h("div", null, h("p", { className: "strong" }, `${game.kills} / ${game.deaths} / ${game.assists}`), h("p", { className: "quiet small" }, kdaText(ratio(game.kills, game.deaths, game.assists)))),
     h("div", { className: "rate" }, h("p", null, perMinute(game)), h("p", { className: "quiet small" }, "CS/min")),
     itemRow(game.items),
@@ -85,7 +89,7 @@ export function draw(tools) {
   const visible = all.filter((game) => filters.custom || !game.custom);
   const queues = [...new Set(visible.map((game) => queueName(game.queue)))].sort();
   if (filters.queue && !queues.includes(filters.queue)) queues.push(filters.queue);
-  const played = [...new Set(all.map((game) => game.champion))].map((id) => [id, championName(id)]).sort((a, b) => a[1].localeCompare(b[1]));
+  const picked = [...new Set(all.map((game) => game.champion))].map((id) => [id, championName(id)]).sort((a, b) => a[1].localeCompare(b[1]));
   const set = (key) => (value) => { filters[key] = value; again(); };
   const list = games.length
     ? h("div", { className: "rows keep", role: "listbox", "aria-label": "Matches", onkeydown: keys }, groups.map((group, index) => {
@@ -101,11 +105,11 @@ export function draw(tools) {
       app.other && header(tools),
       h("div", { className: "filters" },
         select("queue", "Queue", [["", "All queues"], ...queues.map((one) => [one, one])], filters.queue, set("queue")),
-        select("champion", "Champion", [["", "All champions"], ...played], filters.champion, set("champion")),
+        select("champion", "Champion", [["", "All champions"], ...picked], filters.champion, set("champion")),
         all.some((game) => game.custom) && h("label", { className: "tick" }, h("input", {
           type: "checkbox", id: "custom", checked: filters.custom, onchange: (event) => set("custom")(event.target.checked),
         }), "Custom games")),
-      list, !app.other && games.length > 0 && older(tools));
+      list, !app.other && !app.me.all && games.length > 0 && older(tools));
   // An open match stays as it is, with its place and its tab, while the list is drawn again.
   const open = document.getElementById("browse");
   if (open) open.querySelector(".list").replaceWith(listing);
@@ -171,7 +175,7 @@ function header(tools) {
   const { puuid, name, tag, icon, ranks } = app.other;
   return h("div", { className: "filters" }, picture("profile", icon, "face"),
     h("div", { className: "grow" }, h("h1", { className: "big cut" }, name), h("p", { className: "quiet small cut" }, `#${tag}`)),
-    followButton({ puuid, name, tag, icon }, again), h("button", { className: "button", onclick: tools.goHome }, "Back to me"),
+    followButton({ puuid, name, tag, icon }, again), h("button", { className: "button", onclick: tools.goHome }, "Back to me"), savedLine(app.other.saved_at),
     h("p", { className: "small quiet" }, ranks.filter((rank) => rank.tier).map((rank) => `${rank.name} ${rankText(rank)}, ${rank.lp} LP, ${record(rank)}`).join(" · ") || "Unranked"), mastered(puuid));
 }
 
@@ -219,7 +223,7 @@ function keys(event) {
 export async function load(id, puuid) {
   const key = `${id}/${puuid}`;
   if (!details.has(key)) {
-    const answer = await api(`match/${key}`);
+    const answer = await api(`match/${Math.floor(id)}/${puuid}`);
     if (!answer) return null;
     // League makes the timeline some time after the game. Without it, the match is asked for again.
     const age = Date.now() - (person()?.matches?.find((game) => game.id === id)?.at || 0);
@@ -242,7 +246,7 @@ async function drawDetail(given) {
     delete place.dataset.match;
     return void place.replaceChildren();
   }
-  const shows = JSON.stringify([line.id, line.lp, line.build, Boolean(line.moments), person().puuid]);
+  const shows = JSON.stringify([line.id, line.lp, line.build, Boolean(line.moments), ownerOf(line)]);
   if (place.dataset.shown === shows) return;
   const mine = ++asked;
   const back = h("button", { className: "button back", onclick: closeDetail }, "Back to matches");
@@ -251,19 +255,19 @@ async function drawDetail(given) {
       h("p", null, h("span", { className: `strong ${tone(line.result)}` }, line.result), Number.isInteger(line.lp) && h("b", null, ` ${signed(line.lp)} LP`),
         ` · ${queueName(line.queue)} · ${clock(line.length)} · ${day(line.at)} ${time(line.at)}`))));
   // The art stays while only the details are filled in.
-  const head = `${line.id}/${line.lp}/${person().puuid}`;
+  const head = `${line.id}/${line.lp}/${ownerOf(line)}`;
   if (place.dataset.match !== head) {
     place.dataset.match = head;
     place.replaceChildren(top(), h("div", { className: "body", "aria-busy": "true" }, h("p", { className: "quiet" }, "Loading the match…")));
     place.scrollTop = 0;
   }
-  const match = await load(line.id, person().puuid);
+  const match = await load(line.id, ownerOf(line));
   if (mine !== asked || !place.isConnected) return;
   if (match) place.dataset.shown = shows;
   else delete place.dataset.shown;
-  const live = ["on", "other"].includes(person().state);
+  const live = app.playing.state === "on";
   place.lastElementChild.replaceWith(h("div", { className: "body" }, match ? matchView(match, line, tools) : [
     h("h2", null, "The full match is not available"),
-    h("p", { className: "quiet" }, live ? "League did not send it. Try again in a moment." : "Open League to see the timeline, all players and runes."),
+    h("p", { className: "quiet" }, live ? "League did not send it. Try again in a moment." : "This match is not saved in full yet. Pinkpoint fetches it the next time this account opens in League."),
     live && h("div", null, h("button", { className: "button", onclick: () => drawDetail() }, "Try again"))]));
 }

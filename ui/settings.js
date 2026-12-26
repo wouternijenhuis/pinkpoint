@@ -1,3 +1,4 @@
+import { manage } from "./accounts.js";
 import { main, h, api, say, tell, empty, panel, select } from "./core.js";
 
 const PANELS = [
@@ -89,6 +90,7 @@ export async function draw(tools, known) {
   main.replaceChildren(h("div", { className: "page plain settings" }, h("h1", null, "Settings"),
     updates(settings, toggle, tools),
     panel("Companion", h("div", null, toggle("companion", "League companion", "Matches, runes and in-game numbers, read from League on this PC"), toggle("autostart", "Start with Windows", "Pinkpoint waits in the tray"))),
+    manage(async () => { await tools.refresh(); draw(tools); }),
     panel("Small panels", h("div", null, PANELS.map(([name, label, text]) => h("div", { className: "setting-group" }, toggle(`panel_${name}`, label, text),
       settings[`panel_${name}`] && h("div", { className: "row fine" }, list(`size_${name}`, `Size of ${label.toLowerCase()}`, settings.sizes, (value) => `${value}% size`), list(`solid_${name}`, `See-through level of ${label.toLowerCase()}`, settings.solids, (value) => `${100 - value}% see-through`))))),
       h("div", null, h("p", { className: "strong" }, "Hotkeys in the game"), key("panels", "Hide or show all panels"), key("notes", "Hide or show your notes")),

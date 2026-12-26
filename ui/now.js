@@ -41,7 +41,7 @@ export function follow(live) {
     began = live.board.began;
     corrected = 0;
   }
-  if (["draft", "loading", "game"].includes(live?.kind)) earlier = app.me?.matches?.[0]?.id || 0;
+  if (["draft", "loading", "game"].includes(live?.kind)) earlier = app.playing?.matches?.[0]?.id || 0;
   const wait = live?.kind === "draft" ? live.board.left : -1;
   const end = wait > 0 ? Date.now() + wait : 0;
   if (!end || Math.abs(end - deadline) > 1500) deadline = end;
@@ -54,7 +54,7 @@ export function draw(tools) {
   const live = app.live;
   if (update?.(live)) return;
   update = null;
-  const now = JSON.stringify([live?.kind, live?.kind === "draft" ? { ...live, board: { ...live.board, left: 0 } } : kindOf(live) === "over" ? "over" : live, app.me?.state, app.me?.matches?.[0]?.id, app.me?.matches?.[0]?.lp, Boolean(app.me?.matches?.[0]?.moments), Object.keys(app.catalog).length]);
+  const now = JSON.stringify([live?.kind, live?.kind === "draft" ? { ...live, board: { ...live.board, left: 0 } } : kindOf(live) === "over" ? "over" : live, app.playing?.state, app.me?.puuid, app.me?.matches?.length, app.playing?.matches?.[0]?.id, app.playing?.matches?.[0]?.lp, Boolean(app.playing?.matches?.[0]?.moments), Object.keys(app.catalog).length]);
   if (now === before && main.querySelector("[data-now]")) return;
   const changed = main.dataset.moment !== kindOf(live);
   if (changed) leavePlan();
@@ -99,7 +99,7 @@ function lobby(live) {
       !said && h("div", { className: "row" }, h("button", { id: "decline", className: "button large", onclick: () => answer("decline") }, "Decline"),
         h("button", { id: "accept", className: "button main large", onclick: () => answer("accept") }, "Accept match"))),
     panel(`${queueName(group.queue)} lobby${live.phase === "Matchmaking" ? " · looking for a match" : ""}`, h("ul", { className: "members" }, group.members.map((member) => h("li", { className: `seat ${member.me ? "me" : ""}` }, picture("profile", member.icon, "face"),
-      h("div", { className: "cut" }, h("p", { className: "strong cut" }, (member.me && app.me?.name) || member.name || (member.bot ? "Bot" : "Player")), h("p", { className: "quiet small cut" }, roles(member.roles) || `Level ${member.level}`)))))));
+      h("div", { className: "cut" }, h("p", { className: "strong cut" }, (member.me && app.playing?.name) || member.name || (member.bot ? "Bot" : "Player")), h("p", { className: "quiet small cut" }, roles(member.roles) || `Level ${member.level}`)))))));
 }
 
 /* Champion select */
@@ -124,7 +124,7 @@ function draft(live) {
   const picks = role && !own.locked ? pickIdeas(role, rival, free(board, true), allies(board), Boolean(board.pickable)) : [];
   const banning = role && own.can_ban ? banIdeas(role, champion, free(board, false)) : [];
   learn([...board.mine, ...board.theirs].map((one) => one.champion || one.planned).concat(picks.map((one) => one.id)));
-  const use = () => useSetup(champion, setups[chosen]);
+  const use = () => useSetup(champion, setups[chosen], app.playing);
   return h("div", { className: "board" },
     h("div", { className: "bans" }, bans(board.bans.mine, "mine", "Bans of your team"), h("div", { className: "row" }, time, h("p", null, h("b", null, PHASES[board.phase] || "Champion select"), h("br"), h("span", { className: "quiet small" }, queueName(board.queue)))), bans(board.bans.theirs, "theirs", "Bans of the enemy team")),
     h("div", { className: "draft" },
@@ -181,7 +181,7 @@ function damage(team, label) {
     h("p", { className: "legend small" }, parts.map(([look, part]) => h("span", null, h("i", { className: look }), `${{ physical: "Physical", magic: "Magic" }[look]} ${Math.round(part * 100)}%`))));
 }
 
-const own = (test) => counted(app.me?.matches || []).filter(test);
+const own = (test) => counted(app.playing?.matches || []).filter(test);
 
 function history(champion, role) {
   const games = own((game) => game.champion === champion);
@@ -334,7 +334,7 @@ function game(live) {
     h("section", { className: "cast", "aria-label": "Both teams" }, strip(true, "Your team"), h("span"), h("ol", { className: "lanes", "aria-hidden": "true" }, lanes && order.map((role) => h("li", null, ROLES[role]))), strip(false, "Enemy team")));
   page.style.setProperty("--count", Math.min(5, Math.max(...[true, false].map((ours) => team(live.game, ours).length))));
   page.style.setProperty("--rows", [true, false].reduce((rows, ours) => rows + Math.ceil(team(live.game, ours).length / 5), 0));
-  const shape = (now) => JSON.stringify([now.players.map((one) => [one.alias, one.ours, one.me, one.role]), now.objectives.length, Object.keys(app.catalog).length, app.me?.matches?.[0]?.id]);
+  const shape = (now) => JSON.stringify([now.players.map((one) => [one.alias, one.ours, one.me, one.role]), now.objectives.length, Object.keys(app.catalog).length, app.playing?.matches?.[0]?.id]);
   const built = shape(live.game);
   const fill = (now) => cells.forEach((cell) => cell(now));
   fill(live.game);
@@ -348,7 +348,7 @@ function game(live) {
 
 /** The large number, and a bar that compares it with the user's own average. */
 function pace(live, champion, text, cells, per, me) {
-  const average = usual(champion);
+  const average = usual(champion, undefined, null, app.playing);
   const number = h("p", { className: "number" });
   cells.push((now) => { const value = per(now).toFixed(1); if (number.textContent !== value) { number.textContent = value; number.classList.toggle("long", value.length > 3); } });
   if (!average) return h("div", null, h("p", { className: "label" }, "CS per minute"), number, h("p", { className: "shade" }, "Your average appears here after three saved matches on Summoner's Rift."));
@@ -373,7 +373,7 @@ function advice(champion, role) {
 /* After the game */
 
 function over(live, tools) {
-  const line = app.me?.matches?.[0];
+  const line = app.playing?.matches?.[0];
   const fresh = line && line.id !== earlier && Date.now() - (line.at + line.length * 1000) < 20 * 60000;
   if (!fresh) {
     return empty("Game over", "League is still counting. Your match opens here by itself.");
@@ -381,7 +381,7 @@ function over(live, tools) {
   const start = opened === line.id ? undefined : "overview";
   opened = line.id;
   const place = h("div", { className: "stack" }, h("p", { className: "quiet" }, "Loading the match…"));
-  load(line.id, app.me.puuid).then((match) => { place.replaceChildren(match ? matchView(match, line, tools, start) : h("a", { className: "link", href: "#matches" }, "Open it under Matches")); });
+  load(line.id, app.playing.puuid).then((match) => { place.replaceChildren(match ? matchView(match, line, tools, start) : h("a", { className: "link", href: "#matches" }, "Open it under Matches")); });
   return h("div", { className: "page" }, scene(line.champion, "home", h("p", null, h("span", { className: `giant ${tone(line.result)}` }, line.result === "Win" ? "Win" : line.result)),
     h("p", { className: "big" }, `${championName(line.champion)} · ${line.kills} / ${line.deaths} / ${line.assists}`), Number.isInteger(line.lp) && h("p", { className: "big" }, `${signed(line.lp)} LP`)), place);
 }

@@ -5,11 +5,12 @@ use crate::companion::{self, Companion};
 use crate::http::Failure;
 use crate::lcu::{Lcu, now};
 use crate::updater::{self, Updater};
-use crate::{counter, shell, tray};
+use crate::{counter, saved, shell, tray};
 use pinkpoint::art::Colour;
 use pinkpoint::config::{Hotkey, Panel, SIZES, SOLIDS, Shape, usable_key};
 use pinkpoint::league::{self, RunePage};
 use pinkpoint::plans::Plans;
+use pinkpoint::store::Store;
 use pinkpoint::{itemsets, players, profile, statistics};
 use serde_json::{Value, json};
 use std::fs;
@@ -23,11 +24,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 /// Everything that the page itself consists of.
-const FILES: [(&str, &str, &str); 20] = [
+const FILES: [(&str, &str, &str); 21] = [
     ("", HTML, include_str!("../ui/index.html")),
     ("app.css", CSS, include_str!("../ui/app.css")),
     ("app.js", JS, include_str!("../ui/app.js")),
     ("core.js", JS, include_str!("../ui/core.js")),
+    ("accounts.js", JS, include_str!("../ui/accounts.js")),
     ("chart.js", JS, include_str!("../ui/chart.js")),
     ("home.js", JS, include_str!("../ui/home.js")),
     ("now.js", JS, include_str!("../ui/now.js")),
@@ -128,14 +130,23 @@ impl Api {
                 self.assets().catalog().map(|catalog| (*catalog).clone())
             }
             ("GET", ["api", "profile"]) => Some(self.own_profile()),
+            ("GET", ["api", "accounts", "all"]) => Some(self.all_accounts()),
+            ("GET", ["api", "accounts", puuid]) if is_puuid(puuid) => self.saved_profile(puuid),
+            ("POST", ["api", "accounts", puuid, "remove"]) if is_puuid(puuid) => {
+                self.lcu().forget_account(puuid).map(|()| json!({}))
+            }
             ("GET", ["api", "profile", puuid]) if is_puuid(puuid) => self.profile(puuid),
-            ("GET", ["api", "match", id, puuid]) if is_puuid(puuid) => self.game(id, puuid),
+            ("GET", ["api", "match", id, puuid]) if is_puuid(puuid) => {
+                self.lcu().detail(id.parse().ok()?, puuid)
+            }
             ("GET", ["api", "live"]) => Some(self.live()),
             ("GET", ["api", "champion", id]) => self.assets().champion(id.parse().ok()?),
-            ("GET", ["api", "mastery"]) => self.mastery("local-player"),
             ("GET", ["api", "mastery", puuid]) if is_puuid(puuid) => self.mastery(puuid),
             ("GET", ["api", "players"]) => {
                 players::followed(&data_file(FOLLOWED)?).map(Value::Array)
+            }
+            ("GET", ["api", "players", "recent"]) => {
+                Some(json!(saved::recent(&self.lcu().accounts())))
             }
             ("POST", ["api", "players"]) => follow(&body()?),
             ("POST", ["api", "players", "find"]) => self.find_player(&body()?),
@@ -161,14 +172,15 @@ impl Api {
             }
             ("GET", ["api", "counter"]) => Some(counter::describe()),
             ("GET", ["api", "runes", champion, position]) => self.runes(champion, position),
-            ("GET", ["api", "itemsets"]) => self.item_sets(),
-            ("POST", ["api", "itemsets"]) => {
-                let set = body()?;
-                self.change_item_sets(|all| Some(itemsets::with_set(all, &set, now())?.0))
+            ("GET", ["api", "itemsets", puuid]) if is_puuid(puuid) => self.item_sets(puuid),
+            ("POST", ["api", "itemsets", puuid]) if is_puuid(puuid) => {
+                self.change_item_set(puuid, body()?, "set")
             }
-            ("POST", ["api", "itemsets", "remove"]) => {
-                let set = body()?;
-                self.change_item_sets(|all| itemsets::without_set(all, set["uid"].as_str()?, now()))
+            ("POST", ["api", "itemsets", puuid, "remove"]) if is_puuid(puuid) => {
+                self.change_item_set(puuid, body()?, "remove")
+            }
+            ("POST", ["api", "waiting", puuid]) if is_puuid(puuid) => {
+                self.change_waiting(puuid, &body()?)
             }
             ("GET", ["api", "plan", champion]) => {
                 let champion = champion.parse().ok()?;
@@ -214,47 +226,123 @@ impl Api {
         counter::ask_older(&self.lcu().known_match()?).map(|()| json!({}))
     }
 
-    /// The page may still show another account than the one that is open now.
     fn set_goals(&self, wanted: &Value) -> Option<Value> {
-        let puuid = self.lcu().last_puuid()?;
-        let same = wanted["account"] == puuid;
-        same.then(|| {
-            self.lcu()
-                .with_store(&puuid, |store| store.set_goals(&wanted["goals"]))
-        })???;
+        let puuid = wanted["account"].as_str()?;
+        self.own(puuid, |store| store.set_goals(&wanted["goals"]))??;
         Some(json!({}))
     }
 
+    /// The account that is open, or else the last one that was. With the list of all accounts.
     fn own_profile(&self) -> Value {
         let lcu = self.lcu();
         if let Some((account, ids)) = counter::take_older() {
-            lcu.with_store(&account, |store| store.set_older(ids.as_deref()));
+            self.own(&account, |store| store.set_older(ids.as_deref()));
         }
-        if let Some(mut shown) = lcu.remember_account() {
-            if shown["older"] != 0 {
-                lcu.fetch_older();
-            }
-            shown["state"] = json!("on");
-            return shown;
+        let open = lcu.remember_account();
+        let state = match (&open, lcu.enabled()) {
+            (Some(_), _) => "on",
+            (None, true) => "closed",
+            _ => "off",
+        };
+        if let Some(open) = &open
+            && (open["older"] != 0
+                || (open["waiting"].as_array())
+                    .is_some_and(|all| all.iter().any(|one| !one["problem"].is_string())))
+        {
+            lcu.catch_up(&self.companion.assets);
         }
-        let mut shown = lcu.last_account().unwrap_or_else(|| json!({"matches": []}));
-        shown["state"] = json!(if lcu.enabled() { "closed" } else { "off" });
+        let mut shown = open
+            .or_else(|| lcu.last_account())
+            .unwrap_or_else(|| json!({"matches": []}));
+        shown["state"] = json!(state);
+        let mut accounts: Vec<Value> = lcu
+            .accounts()
+            .iter()
+            .filter_map(|puuid| lcu.with_store(puuid, |store| summary(store))?)
+            .collect();
+        accounts.sort_by_key(|one| std::cmp::Reverse(one["seen"].as_i64()));
+        shown["accounts"] = json!(accounts);
         shown
     }
 
+    /// One of the user's own accounts that is not open.
+    fn saved_profile(&self, puuid: &str) -> Option<Value> {
+        self.own(puuid, |_| ())?;
+        let mut shown = self.lcu().saved_account(puuid)?;
+        shown["state"] = json!("closed");
+        Some(shown)
+    }
+
+    /// The matches of all the user's accounts, each with its `owner`.
+    fn all_accounts(&self) -> Value {
+        let mut matches: Vec<Value> = Vec::new();
+        for puuid in self.lcu().accounts() {
+            let own = self.own(&puuid, |store| store.matches());
+            for mut one in own.unwrap_or_default() {
+                one["owner"] = json!(puuid);
+                matches.push(one);
+            }
+        }
+        matches.sort_by_key(|one| std::cmp::Reverse((one["at"].as_i64(), one["id"].as_i64())));
+        // Two accounts can have played the same match. The page needs a number for each line, and
+        // finds the match by the whole part.
+        let mut same = 0;
+        for index in 1..matches.len() {
+            let id = matches[index]["id"].as_i64();
+            let again = matches[index - 1]["id"].as_f64().map(f64::floor);
+            same = if id.map(|id| id as f64) == again {
+                same + 1
+            } else {
+                0
+            };
+            if let (Some(id), 1..) = (id, same) {
+                matches[index]["id"] = json!(id as f64 + f64::from(same) / 16.0);
+            }
+        }
+        json!({"all": true, "state": "closed", "matches": matches})
+    }
+
+    /// The profile of another player. Kept for when League is closed, unless they hide it.
     fn profile(&self, puuid: &str) -> Option<Value> {
+        let name = format!("{puuid}/profile");
+        let earlier = || {
+            let (mut shown, at) = saved::recall(&name)?;
+            shown["saved_at"] = json!(at);
+            Some(shown)
+        };
         let lcu = self.lcu();
-        let account = lcu.get(&format!("/lol-summoner/v2/summoners/puuid/{puuid}"))?;
+        let Some(account) = lcu.get(&format!("/lol-summoner/v2/summoners/puuid/{puuid}")) else {
+            return earlier();
+        };
         if account["privacy"] == "PRIVATE" {
+            if self.own(puuid, |_| ()).is_none() {
+                saved::forget(puuid);
+            }
             return Some(json!({"private": true}));
         }
         let ranks = lcu.get(&format!("/lol-ranked/v1/ranked-stats/{puuid}"));
         let mut shown = profile::person(&account, &ranks.unwrap_or_default());
-        let mut matches = lcu.recent_matches(puuid).unwrap_or_default();
+        shown["state"] = json!("other");
+        let Some(mut matches) = lcu.recent_matches(puuid) else {
+            let before = saved::recall(&name).map(|(before, _)| before["matches"].clone());
+            shown["matches"] = before.unwrap_or_else(|| json!([]));
+            return Some(shown);
+        };
         // Riot only allows custom games to be shown to those who played them.
         matches.retain(|one| one["custom"] != true);
         shown["matches"] = json!(matches);
-        shown["state"] = json!("other");
+        saved::keep(&name, &shown);
+        let mut keep = lcu.accounts();
+        let followed = data_file(FOLLOWED).and_then(|file| players::followed(&file));
+        // Without the list, nobody is forgotten.
+        if let Some(followed) = followed {
+            keep.extend(
+                followed
+                    .iter()
+                    .filter_map(|one| Some(one["puuid"].as_str()?.to_owned())),
+            );
+            saved::tidy(&keep);
+        }
         Some(shown)
     }
 
@@ -291,7 +379,12 @@ impl Api {
             return None;
         }
         let lcu = self.lcu();
-        let answer = lcu.get(&format!("/lol-ranked/v1/apex-leagues/{queue}/{tier}"))?;
+        let name = format!("ladder/{queue}-{tier}-{from}");
+        let Some(answer) = lcu.get(&format!("/lol-ranked/v1/apex-leagues/{queue}/{tier}")) else {
+            let (mut shown, at) = saved::recall(&name)?;
+            shown["saved_at"] = json!(at);
+            return Some(shown);
+        };
         let (mut page, all) = players::ladder(&answer, from)?;
         let ids: Vec<String> = page
             .iter()
@@ -302,33 +395,19 @@ impl Api {
             "/lol-summoner/v2/summoners?ids=%5B{}%5D",
             ids.join(",")
         ));
+        let named = names.is_some();
         players::with_names(&mut page, &names.unwrap_or_default());
-        Some(json!({"players": page, "all": all}))
+        let shown = json!({"players": page, "all": all});
+        if named {
+            saved::keep(&name, &shown);
+        }
+        Some(shown)
     }
 
-    /// Points per champion, highest first.
-    fn mastery(&self, whose: &str) -> Option<Value> {
-        let all = self.lcu().get(&format!(
-            "/lol-champion-mastery/v1/{whose}/champion-mastery"
-        ))?;
-        let mut list: Vec<Value> = all
-            .as_array()?
-            .iter()
-            .map(|one| {
-                json!({"champion": one["championId"], "level": one["championLevel"],
-                       "points": one["championPoints"], "last": one["lastPlayTime"]})
-            })
-            .collect();
-        list.sort_by_key(|one| std::cmp::Reverse(one["points"].as_i64()));
-        Some(Value::Array(list))
-    }
-
-    fn game(&self, id: &str, puuid: &str) -> Option<Value> {
-        let id: u64 = id.parse().ok()?;
-        let lcu = self.lcu();
-        let game = lcu.get(&format!("/lol-match-history/v1/games/{id}"))?;
-        let timeline = lcu.get(&format!("/lol-match-history/v1/game-timelines/{id}"));
-        profile::detail(&game, &timeline.unwrap_or_default(), puuid)
+    fn mastery(&self, puuid: &str) -> Option<Value> {
+        self.lcu()
+            .mastery(puuid)
+            .or_else(|| Some(saved::recall(&format!("{puuid}/mastery"))?.0))
     }
 
     fn assets(&self) -> &Assets {
@@ -360,17 +439,28 @@ impl Api {
             role if profile::ROLES.contains(&role) => (role, 11),
             _ => return None,
         };
-        let pages = self.lcu().rune_pages(champion, position, map)?;
+        let pages = self
+            .lcu()
+            .rune_pages(champion, position, map)
+            .or_else(|| Lcu::saved_rune_pages(champion, position, map))?;
         Some(pages.iter().map(RunePage::describe).collect())
     }
 
-    /// Saves a rune page, and the summoner spells too if champion select is open.
+    /// Saves a rune page, and the summoner spells too if champion select is open. The page waits if
+    /// its account is not open.
     fn save_setup(&self, wanted: &Value) -> Option<Value> {
         let champion = wanted["champion"].as_i64()?;
         let page = RunePage::from_window(&wanted["page"])?;
         let name = self.assets().catalog()?["champion"][champion.to_string()]["name"].clone();
-        let note = companion::save_setup(self.lcu(), champion, name.as_str()?, &page);
-        Some(json!({"note": note}))
+        let account = wanted["account"].as_str()?;
+        if self.lcu().is_open(account) {
+            let note = companion::save_setup(self.lcu(), champion, name.as_str()?, &page);
+            return Some(json!({"note": note}));
+        }
+        let change = json!({"id": "runes", "kind": "runes", "at": now(), "champion": champion,
+            "name": name.as_str()?, "page": wanted["page"]});
+        self.own(account, |store| store.wait_with(change))?;
+        Some(json!({"waiting": true}))
     }
 
     /// Answers a found match, after a click only.
@@ -407,42 +497,102 @@ impl Api {
         Some(json!({}))
     }
 
-    fn item_sets(&self) -> Option<Value> {
-        let sets = itemsets::describe(&self.stored_item_sets()?.1);
-        self.plans().follow(&sets);
-        Some(sets)
-    }
-
-    /// The address of the player's item sets, and what is in it.
-    fn stored_item_sets(&self) -> Option<(String, Value)> {
-        let id = self.lcu().account()?["summonerId"].as_u64()?;
-        let path = format!("/lol-item-sets/v1/item-sets/{id}/sets");
-        let sets = self.lcu().get(&path)?;
-        sets["itemSets"].is_array().then_some((path, sets))
-    }
-
-    /// Changes one of our sets, and reads the result back to make sure that the player's own sets
-    /// are all still there.
-    fn change_item_sets(&self, change: impl FnOnce(&Value) -> Option<Value>) -> Option<Value> {
-        let lcu = self.lcu();
-        let _alone = lcu.saving.lock().unwrap_or_else(PoisonError::into_inner);
-        let (path, before) = self.stored_item_sets()?;
-        let wanted = change(&before)?;
-        lcu.request("PUT", &path, &wanted.to_string())?;
-        // It was sent. Without an answer to the question what is there now, the page says so.
-        let Some(after) = lcu.get(&path) else {
-            return Some(json!({"sets": itemsets::describe(&wanted), "saved": false}));
+    /// As League has them, or as they were with the changes that wait.
+    fn item_sets(&self, puuid: &str) -> Option<Value> {
+        let (sets, at) = match self.lcu().stored_item_sets(puuid) {
+            Some((_, sets)) => (itemsets::describe(&sets), None),
+            None => {
+                let (sets, at) = self.saved_item_sets(puuid)?;
+                let sets = itemsets::describe(&sets);
+                // Without a copy it is not known which sets there are.
+                if at.is_none() && sets == json!([]) {
+                    return None;
+                }
+                (sets, at)
+            }
         };
-        if !itemsets::kept_the_rest(&before, &after) {
-            // Puts back what was there. League should never get this far.
-            let restored = lcu.request("PUT", &path, &before.to_string()).is_some();
-            return (!restored).then(
-                || json!({"sets": itemsets::describe(&after), "saved": false, "lost": true}),
-            );
+        self.plans().follow(&sets);
+        Some(json!({"sets": sets, "saved_at": at}))
+    }
+
+    /// `None` if this is not one of the user's accounts.
+    fn saved_item_sets(&self, puuid: &str) -> Option<(Value, Option<i64>)> {
+        let (sets, at) = saved::recall(&format!("{puuid}/itemsets")).map_or_else(
+            || (json!({"itemSets": []}), None),
+            |(sets, at)| (sets, Some(at)),
+        );
+        let waiting = self.own(puuid, |store| store.waiting())?;
+        let changes = waiting.iter().filter(|one| one["kind"] != "runes");
+        let sets = changes.fold(sets, |all, change| {
+            itemsets::with_change(&all, change, now()).unwrap_or(all)
+        });
+        Some((sets, at))
+    }
+
+    /// Changes one of our sets in League, or lets the change wait until the account opens.
+    fn change_item_set(&self, puuid: &str, mut set: Value, kind: &str) -> Option<Value> {
+        let lcu = self.lcu();
+        if lcu.is_open(puuid) {
+            let answer = lcu.change_item_sets(puuid, |all| match kind {
+                "remove" => itemsets::without_set(all, set["uid"].as_str()?, now()),
+                _ => Some(itemsets::with_set(all, &set, now())?.0),
+            })?;
+            if let Some(uid) = set["uid"].as_str() {
+                self.own(puuid, |store| store.stop_waiting(uid, None));
+            }
+            self.plans().follow(&answer["sets"]);
+            return Some(answer);
         }
+        let (before, _) = self.saved_item_sets(puuid)?;
+        let waiting = self.own(puuid, |store| store.waiting())?;
+        let is_new = |uid: &Value| {
+            let made = waiting.iter().find(|one| one["id"] == *uid);
+            made.is_some_and(|one| one["set"]["new"] == true)
+        };
+        let after = if kind == "remove" {
+            let after = itemsets::without_set(&before, set["uid"].as_str()?, now())?;
+            if is_new(&set["uid"]) {
+                // League never had it.
+                self.own(puuid, |store| {
+                    store.stop_waiting(set["uid"].as_str().unwrap_or(""), None);
+                })?;
+                return Some(json!({"sets": itemsets::describe(&after), "saved": true}));
+            }
+            after
+        } else {
+            set["new"] = json!(set["uid"].is_null() || is_new(&set["uid"]));
+            let (after, uid) = itemsets::with_set(&before, &set, now())?;
+            set["uid"] = json!(uid);
+            after
+        };
+        let change = json!({"id": set["uid"], "kind": kind, "at": now(), "set": set});
+        self.own(puuid, |store| store.wait_with(change))?;
         let sets = itemsets::describe(&after);
         self.plans().follow(&sets);
-        Some(json!({"sets": sets, "saved": sets == itemsets::describe(&wanted)}))
+        Some(json!({"sets": sets, "saved": true, "waiting": true}))
+    }
+
+    /// Reads or changes what is stored about one of the user's own accounts.
+    fn own<T>(&self, puuid: &str, action: impl FnOnce(&mut Store) -> T) -> Option<T> {
+        let lcu = self.lcu();
+        lcu.accounts()
+            .iter()
+            .any(|one| one == puuid)
+            .then(|| lcu.with_store(puuid, action))?
+    }
+
+    /// Cancels a change that waits for League, or tries it once more.
+    fn change_waiting(&self, puuid: &str, wanted: &Value) -> Option<Value> {
+        let id = wanted["id"].as_str()?;
+        let again = wanted["again"] == true;
+        self.own(puuid, |store| {
+            if again {
+                store.try_waiting_again(id);
+            } else {
+                store.stop_waiting(id, None);
+            }
+        })?;
+        Some(json!({}))
     }
 
     fn change_setting(&self, change: &Value) -> Option<Value> {
@@ -564,6 +714,17 @@ const CHANGES: &str = "patch-changes.json";
 const FOLLOWED: &str = "players.json";
 /// Riot changes how the address of a single patch looks, so this is the list of them.
 const PATCH_NOTES: &str = "https://www.leagueoflegends.com/en-us/news/tags/patch-notes/";
+
+/// What the list of accounts shows.
+fn summary(store: &Store) -> Option<Value> {
+    let mut one = store.profile()?;
+    let matches = store.matches();
+    one["matches"] = json!(matches.len());
+    let last = matches.first().and_then(|one| one["at"].as_i64());
+    one["seen"] = json!(store.seen().or(last));
+    one["waiting"] = json!(store.waiting().len());
+    Some(one)
+}
 
 fn follow(wanted: &Value) -> Option<Value> {
     static ALONE: Mutex<()> = Mutex::new(());

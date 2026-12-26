@@ -1,6 +1,6 @@
 // "For this game": the skill order, the item set and the notes that the panels in the game show.
 
-import { app, h, api, picture, championName, champions, select, say, tell, percent, rate, name, thousands } from "./core.js";
+import { app, h, api, picture, championName, champions, select, say, tell, waitsFor, percent, rate, name, thousands } from "./core.js";
 
 import { statistics, enough, bestAgainst, PLACES } from "./tiers.js";
 import { blocksOf } from "./builds.js";
@@ -10,6 +10,9 @@ const UDYR = 77;
 const LONGEST = 600;
 
 let sets = null;
+let setsOf = "";
+/** The sets are a copy from before, because League was closed. */
+let setsSaved = false;
 /** The editor on screen. It stays the same element while the page around it changes. */
 let editor = null;
 /** Notes that are not saved yet, by champion and opponent. They outlive the editor. */
@@ -53,33 +56,34 @@ export function planFor(champion, enemies = [], role = null, rival = 0) {
 }
 
 /** Saves the items as a set in League, and keeps them and the skill order for the game. */
-export async function useBuild(champion, place, all) {
+export async function useBuild(champion, place, all, account = app.playing) {
   // A second click would save a second set before the first one is known.
   if (building) return;
   building = true;
-  try { await build(champion, place, all); } finally { building = false; }
+  try { await build(champion, place, all, account); } finally { building = false; }
 }
 
 let building = false;
 
-async function build(champion, place, all) {
-  tell("Saving in League…", true);
+async function build(champion, place, all, account) {
+  tell("Saving…", true);
+  const path = `itemsets/${account?.puuid}`;
   const title = `${championName(champion)} ${PLACES[place]}`;
-  const have = await api("itemsets");
+  const have = (await api(path))?.sets;
   // The same set is used again, so they do not pile up.
   const old = have?.find((one) => one.ours && one.title === title && one.champions.includes(champion));
-  const answer = have && await api("itemsets", { uid: old?.uid, title, champion, blocks: blocksOf(all).filter((one) => one.items.length) });
+  const answer = have && await api(path, { uid: old?.uid, title, champion, blocks: blocksOf(all).filter((one) => one.items.length) });
   const set = answer?.sets.find((one) => one.ours && one.title === title && one.champions.includes(champion));
   if (answer?.lost) return tell("League changed your own sets, and putting them back failed. Check them in League");
-  if (!set || !answer.saved) return tell(have ? "League did not confirm this. Look at your item sets in League, and try again" : "Open League first. The item set is saved there");
-  sets = answer.sets;
+  if (!set || !answer.saved) return tell(have ? "League did not confirm this. Look at your item sets in League, and try again" : "This was not saved. Open League once and try again");
+  if (account.puuid === app.playing.puuid) [sets, setsOf] = [answer.sets, account.puuid];
   const skills = all.skills?.[0];
   const max = ORDERS.includes(skills?.max) && champion !== UDYR ? skills.max : null;
   // Some start with the same skill twice. The order of finishing them is the best guess then.
   const order = max && { start: ORDERS.includes(skills.start) ? skills.start : max, max };
   const plan = await send(champion, { ...order, set: { uid: set.uid, title: set.title, blocks: set.blocks } });
   if (plan && editor?.champion === champion) editor.saved(plan, true);
-  tell(plan ? "Saved. You see it in your next game on this champion" : "The item set is in League, but was not saved for the panels. Try again");
+  tell(plan ? answer.waiting ? waitsFor(account) : "Saved. You see it in your next game on this champion" : "The item set is saved, but was not saved for the panels. Try again");
 }
 
 /** Shows `fresh` as the page. The editor moves along without losing the focus or half a character. */
@@ -193,7 +197,12 @@ function make(champion) {
     if (busy) return;
     busy = true;
     // Asking for the sets also brings the chosen one up to date, so that goes first.
-    sets = sets || await api("itemsets");
+    if (setsOf !== app.playing?.puuid) sets = null;
+    setsOf = app.playing?.puuid;
+    if (!sets || setsSaved) {
+      const answer = await api(`itemsets/${setsOf}`);
+      [sets, setsSaved] = [answer?.sets || sets, Boolean(answer?.saved_at)];
+    }
     const answer = await send(champion);
     busy = false;
     if (!answer) return void place.replaceChildren(h("h2", null, "For this game"), h("p", null, "Your choices did not load."), h("button", { id: "plan-again", className: "button", onclick: load }, "Try again"));
@@ -219,7 +228,7 @@ function make(champion) {
       if (changed) draw();
     },
     /** League can be opened later than this page. */
-    again: () => { if (plan && !sets && app.me?.state === "on") load(); },
+    again: () => { if (plan && (!sets || setsSaved) && app.playing?.state === "on") load(); },
     offer: (list) => {
       if (String(list) === String(enemies)) return;
       enemies = list;

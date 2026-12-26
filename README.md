@@ -68,6 +68,8 @@ Off by default. Click the pink icon and choose **Turn on League companion**. It 
 
 Pinkpoint changes something in League only when you click. It never accepts a match, picks or bans a champion, or shows names that League hides. It also does not look up the rank or recent matches of the players in your game, because Riot has not allowed that.
 
+Every account you log in to while Pinkpoint runs is saved on this PC. The button at the top left switches between them, or shows them all together. While League is closed you still see full matches, mastery, item sets, the ladder and players you opened, each as it was last time. Runes and item sets that you save then wait, and go into League when that same account opens. Under **Settings** you can remove an account with everything saved about it.
+
 League only gives the last 20 matches. Pinkpoint keeps the ones it has seen in `%LOCALAPPDATA%\Pinkpoint`, so the list grows and you can read it while League is closed. While you count [your own statistics](#your-own-statistics), **Get older matches** under the list asks Riot for up to 300, with your key. That sends the number of one of your matches, and then your account number, to Riot only. LP per match, your LP over time, and the order of your items and skills exist only for games played while Pinkpoint runs.
 
 The window uses Microsoft Edge WebView2, which is part of Windows 11. Its page loads nothing from the internet. WebView2 itself is a Microsoft component with its own updates.

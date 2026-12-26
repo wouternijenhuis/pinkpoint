@@ -1,6 +1,6 @@
 // All champions the user plays, and a page for each one.
 
-import { app, main, h, api, once, patchName, picture, name, champions, championName, scene, art, still, person, counted, wins, rate, percent, count, kda, kdaText, sum, thousands, ROLES, panel, tabs, tabPanel, select, meter, fact, day, useSetup, runeList, nothingYet } from "./core.js";
+import { app, main, h, api, once, patchName, picture, name, champions, championName, scene, art, still, person, counted, wins, rate, percent, count, kda, kdaText, sum, thousands, ROLES, panel, tabs, tabPanel, select, meter, fact, day, useSetup, target, runeList, nothingYet } from "./core.js";
 import { chart } from "./chart.js";
 import { bestAgainst, statistics, loadStatistics, enough, howTo, source, sorted, PLACES } from "./tiers.js";
 import { recentRow } from "./matches.js";
@@ -103,7 +103,7 @@ function mine(id, games) {
 }
 
 function abilities(champion) {
-  if (!champion) return h("p", { className: "quiet" }, "Open League once to load the abilities.");
+  if (!champion) return h("p", { className: "quiet" }, "These abilities are not saved yet. They load once League is open.");
   return h("div", { className: "abilities" }, champion.abilities.map((ability, index) => h("div", { className: "panel" }, h("div", { className: "row tight" }, picture("ability", champion.id * 10 + index, "ability"), h("div", null, h("p", { className: "quiet small" }, ability.key), h("h2", null, ability.name))), h("p", null, ability.text))));
 }
 
@@ -146,7 +146,7 @@ function builds(id) {
           h("div", { className: "stack wide-gap" }, max && h("section", null, h("h3", null, "Skill order"), h("ol", { className: "max" }, [...max.max].map((key) => h("li", null, picture("ability", id * 10 + "QWER".indexOf(key) + 1, "ability"), h("b", { className: "big" }, key)))), h("p", null, `Start ${[...max.start].join(", ")}`), small(max)),
             spells && h("section", null, h("h3", null, "Summoner spells"), h("div", { className: "items goods" }, spells.ids.map((spell) => h("figure", null, picture("spell", spell, "item"), h("figcaption", null, name("spell", spell))))), small(spells)))),
         h("div", { className: "path" }, step("Start", all.start?.[0]), step("Boots", all.boots?.[0]), step("First three items", all.core?.[0])),
-        all.core?.length > 0 && h("div", { className: "row" }, h("button", { id: "use-build", className: "button main large", onclick: () => useBuild(id, build, all) }, "Use items and skill order"), h("button", { className: "button large", onclick: () => startSet(id, all, special ? `against ${foe}` : by === "rate" ? "best win rate" : "most played") }, "Change the item set first"), h("p", { className: "quiet small" }, "Saves the item set in League, and shows both in your game."))),
+        all.core?.length > 0 && h("div", { className: "row" }, h("button", { id: "use-build", className: "button main large", onclick: () => useBuild(id, build, all, target()) }, "Use items and skill order"), h("button", { className: "button large", onclick: () => startSet(id, all, special ? `against ${foe}` : by === "rate" ? "best win rate" : "most played") }, "Change the item set first"), h("p", { className: "quiet small" }, "Saves the item set in League, and shows both in your game."))),
       build === "ARAM" ? null : versus.length > 0 ? h("div", { className: "halves" }, foes("Best lanes", versus.slice(0, Math.min(5, half))), foes("Hardest lanes", versus.slice(half).slice(-5).reverse())) : h("p", { className: "quiet" }, "No lane opponent has 30 games yet."),
       beside.length > 0 && panel("Best partners", h("ul", { className: "foes" }, beside.map((one) => h("li", { className: "foe" }, still(one.id), h("div", { className: "grow" }, h("a", { className: "link big", href: `#champions/${one.id}/builds` }, championName(one.id)), h("p", { className: "quiet small" }, ROLES[one.role])), told(one))))),
       h("div", { className: "halves" }, runes.length > 0 && panel("Other runes", h("ul", { className: "lines" }, runes.map((one) => h("li", null, picture("rune", one.runes[0], "rune key"), h("div", { className: "grow" }, h("p", { className: "strong" }, name("rune", one.runes[0])), h("div", { className: "items" }, one.runes.slice(1, 6).map((rune) => picture("rune", rune, "tiny", true)))), told(one), saver(one, ""))))),
@@ -200,7 +200,7 @@ function topBuild(id, one, index) {
     h("div", { className: "row apart" }, h("div", null, h("p", null, h("b", { className: one.win ? "win" : "loss" }, one.win ? "Win" : "Loss"), ` · ${one.kills} / ${one.deaths} / ${one.assists}`, one.versus > 0 && ` against ${championName(one.versus)}`),
       h("p", { className: "quiet small" }, `${one.tier[0]}${one.tier.slice(1).toLowerCase()}, ${thousands(one.points)} LP · ${day(one.at)} · patch ${patchName(one.patch)} · ${Math.round(one.length / 60)} minutes${one.main ? " · Plays mostly this" : ""}`)),
     h("div", { className: "row" }, h("button", { id: `top-runes-${index}`, className: "button", onclick: () => useSetup(id, { title: rune, keystone: rune, primary: one.primary, secondary: one.secondary, runes: one.runes, spells: [] }) }, "Save runes"),
-      one.items.length > 0 && h("button", { id: `top-items-${index}`, className: "button", onclick: () => useBuild(id, role, all) }, "Use items and skill order"))),
+      one.items.length > 0 && h("button", { id: `top-items-${index}`, className: "button", onclick: () => useBuild(id, role, all, target()) }, "Use items and skill order"))),
     h("div", { className: "path" }, h("div", null, h("h3", null, rune), h("div", { className: "items" }, one.runes.slice(0, 6).map((id, at) => picture("rune", id, at ? "tiny" : "rune", true)))),
       goods("Start", one.start), goods("Boots", one.boots ? [one.boots] : []), goods("Items in order", one.items),
       one.order && h("div", null, h("h3", null, "Skills"), h("p", null, [...one.order].join(" › "), h("span", { className: "quiet" }, ` · start ${[...one.first].join(", ")}`))),

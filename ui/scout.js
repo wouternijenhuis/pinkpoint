@@ -36,7 +36,7 @@ const CLASSES = {
   tank: { TOP: 4, JUNGLE: 3, UTILITY: 3 },
 };
 
-const own = (role) => counted(app.me?.matches || []).filter((game) => game.role === role);
+const own = (role) => counted(app.playing?.matches || []).filter((game) => game.role === role);
 const facing = (all, id) => all?.versus?.find((one) => one.id === id && enough(one.games));
 
 /** How likely a champion plays each role, before looking at the rest of the team. */
@@ -45,7 +45,7 @@ function habits(id) {
   const listed = ORDER.map((role) => (FIRST[role].has(alias) ? 3 : 0) + (SECOND[role].has(alias) ? 1 : 0));
   const weight = listed.reduce((total, one) => total + one, 0);
   const roles = (known(`champion/${id}`)?.roles || []).map((one) => CLASSES[one]).filter(Boolean);
-  const counts = ORDER.map((role) => (statistics()?.champions?.[id]?.[role]?.games || 0) + counted(app.me?.matches || []).filter((game) => game.versus === id && game.role === role).length);
+  const counts = ORDER.map((role) => (statistics()?.champions?.[id]?.[role]?.games || 0) + counted(app.playing?.matches || []).filter((game) => game.versus === id && game.role === role).length);
   const all = counts.reduce((total, one) => total + one, 0);
   return ORDER.map((role, index) => {
     // The first class of a champion is the main one.

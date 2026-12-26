@@ -3,8 +3,9 @@
 export const main = document.getElementById("main");
 export const small = matchMedia("(max-width: 1199px)");
 
-/** Everything that is known right now. `other` is another player whose profile is open. */
-export const app = { catalog: {}, me: null, other: null, live: null };
+/** Everything that is known right now. `me` is the own account that is shown, or all of them together.
+ * `playing` is the one that League opened last. `other` is another player whose profile is open. */
+export const app = { catalog: {}, me: null, playing: null, other: null, live: null };
 
 const QUEUES = { 400: "Normal", 420: "Solo/Duo", 430: "Normal", 440: "Flex", 450: "ARAM", 480: "Swiftplay", 490: "Quickplay", 1700: "Arena" };
 export const ROLES = { TOP: "Top", JUNGLE: "Jungle", MIDDLE: "Mid", BOTTOM: "Bot", UTILITY: "Support" };
@@ -69,6 +70,10 @@ export const name = (kind, id) => app.catalog[kind]?.[id]?.name || "";
 export const championName = (id) => name("champion", id) || "Unknown champion";
 export const queueName = (id) => QUEUES[id] || name("queue", id) || "Other";
 export const person = () => app.other || app.me;
+/** Whose match a line is, also when all accounts are shown together. */
+export const ownerOf = (line) => line.owner || person().puuid;
+/** The account that runes and item sets are for. */
+export const target = () => app.me?.all ? app.playing : app.me;
 export const sideName = (ours) => ours ? (app.other ? "Their team" : "Your team") : (app.other ? "Opponents" : "Enemy team");
 
 /** The number of a champion, from the name that a running game uses. */
@@ -156,6 +161,12 @@ export const patchName = (version) => {
   return year >= 15 ? `${Number(year) + 10}.${number}` : `${year}.${number}`;
 };
 
+/** A moment inside a sentence, such as "yesterday 21:40". */
+export const seenText = (at) => `${day(at).replace(/^(Today|Yesterday)$/, (word) => word.toLowerCase())} ${time(at)}`;
+
+/** Under something that League told earlier. */
+export const savedLine = (at) => at ? h("p", { className: "quiet small" }, `Saved ${seenText(at)}. Updates when League is open.`) : null;
+
 /** Matches that say something about how well somebody plays. */
 export const counted = (games) => games.filter((game) => !game.custom && (game.result === "Win" || game.result === "Loss"));
 
@@ -187,8 +198,8 @@ export function record({ wins, losses }) {
 }
 
 /** What somebody usually does: on this champion if there are enough games, else in all of them. With a role, only in that role. */
-export function usual(champion, without, role = null) {
-  const lanes = counted(app.me?.matches || []).filter((game) => game.id !== without && [400, 420, 430, 440, 480, 490].includes(game.queue) && (role === null || (role && game.role === role)));
+export function usual(champion, without, role = null, whose = app.me) {
+  const lanes = counted(whose?.matches || []).filter((game) => game.id !== without && [400, 420, 430, 440, 480, 490].includes(game.queue) && (role === null || (role && game.role === role)));
   const same = lanes.filter((game) => game.champion === champion);
   const games = (same.length >= 5 ? same : lanes).slice(0, 30);
   if (games.length < 3) return null;
@@ -259,12 +270,14 @@ export function runeList(primary, secondary, ids) {
       h("li", null, picture("rune", id, "rune"), h("span", null, name("rune", id) || "Unknown shard"))))));
 }
 
-/** Saves runes, and spells if champion select is open. Only after a click. */
-export async function useSetup(champion, page) {
+/** Saves runes, and spells if champion select is open. Only after a click. Without League the page waits. */
+export async function useSetup(champion, page, account = target()) {
   tell("Saving in League…", true);
-  const answer = await api("setup", { champion, page });
-  tell(answer?.note || "League is not open, so nothing was saved");
+  const answer = await api("setup", { account: account?.puuid, champion, page });
+  tell(answer?.waiting ? waitsFor(account) : answer?.note || "This was not saved. Open League once and try again");
 }
+
+export const waitsFor = (account) => `Saved. It goes into League when ${account.name} opens`;
 
 /** Shown instead of a page that has no matches to work with. */
 export function nothingYet(turnOn) {
@@ -275,6 +288,6 @@ export function nothingYet(turnOn) {
       h("button", { className: "button main", onclick: turnOn }, "Turn on League companion"));
   }
   if (app.other) return empty("No matches to show", "League shows no recent matches of this player.");
-  if (state === "on") return empty("No matches yet", "Play a game and it appears here.");
+  if (state === "on" || app.me?.name) return empty("No matches yet", "Play a game and it appears here.");
   return empty("Open League of Legends", "Your matches appear here as soon as the client is open.");
 }

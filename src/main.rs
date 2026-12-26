@@ -23,6 +23,8 @@ mod panel;
 #[cfg(windows)]
 mod picture;
 #[cfg(windows)]
+mod saved;
+#[cfg(windows)]
 mod shell;
 #[cfg(windows)]
 mod system;
