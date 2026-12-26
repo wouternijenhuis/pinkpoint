@@ -2,6 +2,10 @@
 
 The release workflow publishes the part of the version as release notes, and Pinkpoint shows them under **Settings**, **Updates**. So keep each line short and plain.
 
+## 26.12.2
+
+- The cursor is there from the start of a game. Before, it sometimes came only after a click in the tray menu.
+
 ## 26.12.1
 
 - All your accounts in one place: switch at the top left, or see all of them together.
